@@ -1,5 +1,7 @@
 # vd
 
+[![Build](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml?query=branch%3Amain) [![NuGet](https://img.shields.io/nuget/v/VirtualDesktopCli?logo=nuget&label=nuget)](https://www.nuget.org/packages/VirtualDesktopCli) [![NuGet prerelease](https://img.shields.io/nuget/vpre/VirtualDesktopCli?logo=nuget&label=nuget%20pre)](https://www.nuget.org/packages/VirtualDesktopCli#versions-body-tab) [![Downloads](https://img.shields.io/nuget/dt/VirtualDesktopCli?logo=nuget&label=downloads)](https://www.nuget.org/packages/VirtualDesktopCli) [![Release](https://img.shields.io/github/v/release/JKamsker/VirtualDesktopCli?label=release)](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) [![License: MIT](https://img.shields.io/github/license/JKamsker/VirtualDesktopCli)](https://github.com/JKamsker/VirtualDesktopCli/blob/main/LICENSE)
+
 **Windows 11 virtual desktops, windows and browser/Terminal tabs, from the command line.**
 
 Too many windows and tabs on one desktop? `vd` lets you sort them into named desktops, one command at a time or all at once from a file you can undo.
@@ -37,7 +39,7 @@ Applied 4 of 4 changes from work.vd.yaml. Undo with 'vd layout rollback' (journa
 dotnet tool install -g VirtualDesktopCli     # puts `vd` on your PATH
 ```
 
-To update later, run `dotnet tool update -g VirtualDesktopCli`.
+To update later, run `dotnet tool update -g VirtualDesktopCli`. For the latest build from `main`, add `--prerelease` to either command.
 
 No .NET? Every [release](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) has a standalone `vd-<version>-win-x64.zip` (and `win-arm64`). Unzip it anywhere and run `vd.exe`.
 

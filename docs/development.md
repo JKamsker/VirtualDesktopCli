@@ -57,19 +57,47 @@ skills/organize-desktops/   the Claude skill (see agent-skill.md)
 
 ## Releasing
 
-`.github/workflows/build.yml` builds, tests and packs every push to `main` and every pull request. To publish, push a version tag:
+`.github/workflows/build.yml` builds and tests every pull request and every push. What it publishes depends on what was pushed:
+
+| Push | Version | nuget.org | GitHub release |
+| --- | --- | --- | --- |
+| Pull request | csproj `<Version>` | no | no |
+| `main` | `<base>-ci.<run number>`, e.g. `0.2.0-ci.57` | yes, as a prerelease (skipped if only docs changed) | no |
+| Tag `v1.2.3` / `v1.2.3-beta.1` | `1.2.3` / `1.2.3-beta.1` | yes | yes |
+
+Every run also keeps its `.nupkg` and zips as the `packages` workflow artifact, downloadable from the run's page on the Actions tab.
+
+### Builds from `main`
+
+Every push to `main` publishes a new prerelease, so the latest `main` build is always one command away:
+
+```powershell
+dotnet tool update -g VirtualDesktopCli --prerelease
+```
+
+The version is `<base>-ci.<run number>`. `<base>` is the larger of the `<Version>` in `src/Vd.Cli/Vd.Cli.csproj` and the patch after the latest stable tag: with `<Version>0.2.0</Version>` and the tag `v0.2.0` already out, `main` builds are `0.2.1-ci.N`. The run number only ever grows, so each build sorts above the one before. `ci.N` also sorts above `beta.N` of the same base, and every prerelease sorts below its stable release, so `dotnet tool update` without `--prerelease` keeps users on stable versions.
+
+A push that only changes documentation (`docs/`, `*.md`, `skills/`, `LICENSE`, `.github/ISSUE_TEMPLATE/`) is built and tested but not published. These builds are not signed for Firefox and get no GitHub release.
+
+To start the next minor or major line, bump `<Version>` in the csproj (say to `0.3.0`). From then on `main` builds are `0.3.0-ci.N`.
+
+### Stable releases
+
+To publish a release, push a version tag on the commit you want to ship:
 
 ```powershell
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The same workflow then:
+After that, `main` builds continue as `0.2.1-ci.N`, unless the csproj already names a higher version.
 
-1. **Stamps the version** into the extension manifests. Browsers only take dotted numbers, and addons.mozilla.org signs each version once, so a prerelease tag gets a unique number just below its release: `v1.2.3-beta.1` stamps `1.2.2.<run number>` (`v1.2.0-…` stamps `1.1.65535.<run>`, `v1.0.0-…` stamps `0.65535.65535.<run>`). Tags must look like `v1.2.3` or `v1.2.3-beta.1`.
-2. **Builds and tests**, then signs the Firefox add-on for stable tags, if the `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. Signing comes only after the tests pass, since each version can be signed once. These are free API keys from addons.mozilla.org (Developer Hub > Manage API Keys); the add-on is signed as unlisted, with no public listing. Prereleases are not signed.
-3. **Packs**, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
-4. **Creates a GitHub release** with:
+For tags and `main` builds, the workflow:
+
+1. **Stamps the version** into the extension manifests. Browsers only take dotted numbers, and addons.mozilla.org signs each version once, so a prerelease (a beta tag or a `main` build) gets a unique number just below its release: `v1.2.3-beta.1` and `1.2.3-ci.N` stamp `1.2.2.<run number>` (`1.2.0-…` stamps `1.1.65535.<run>`, `1.0.0-…` stamps `0.65535.65535.<run>`). Tags must look like `v1.2.3` or `v1.2.3-beta.1`.
+2. **Builds and tests**, then signs the Firefox add-on for stable tags, if the `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. Signing comes only after the tests pass, since each version can be signed once. These are free API keys from addons.mozilla.org (Developer Hub > Manage API Keys); the add-on is signed as unlisted, with no public listing. Prereleases and `main` builds are not signed.
+3. **Packs**, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored. Only one publish per branch or tag runs at a time, and a running one is never cancelled.
+4. **Creates a GitHub release** (tags only) with:
    - the `.nupkg`
    - standalone `vd-<version>-win-x64.zip` and `vd-<version>-win-arm64.zip`
    - `vd-tabs-chromium.zip` and `vd-tabs-firefox.zip`
@@ -79,7 +107,7 @@ The same workflow then:
 
 The signed `.xpi` is also bundled inside the tool, so `vd setup` can hand it straight to Firefox.
 
-Publishing relies on a nuget.org Trusted Publishing policy for this repo, workflow `build.yml` and environment `production`, plus a `NUGET_USER` secret holding the nuget.org username. Renaming the workflow file or the environment breaks publishing.
+Publishing relies on a nuget.org Trusted Publishing policy for this repo, workflow `build.yml` and environment `production`, plus a `NUGET_USER` secret holding the nuget.org username. Renaming the workflow file or the environment breaks publishing. Pull requests never publish and never see these secrets: only pushes to this repository's `main` and `v*` tags reach the publish job.
 
 ## Porting notes (vs. MScholtes/VirtualDesktop)
 

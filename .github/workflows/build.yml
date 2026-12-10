@@ -1,8 +1,10 @@
 name: Build
 
-# One workflow for CI and releases: every push/PR builds and tests; a v* tag
-# additionally publishes to nuget.org and creates a GitHub release. The file name
-# and the `production` environment are part of the nuget.org Trusted Publishing
+# One workflow for CI and releases. Every push and PR builds and tests. Publishing:
+#   - a push to main publishes a prerelease <base>-ci.<run number> to nuget.org (not when it only
+#     touched docs), so `dotnet tool update -g VirtualDesktopCli --prerelease` gets the latest build;
+#   - a v* tag publishes that version to nuget.org and creates a GitHub release.
+# The file name and the `production` environment are part of the nuget.org Trusted Publishing
 # policy, so renaming either one breaks publishing.
 
 on:
@@ -14,30 +16,97 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR supersedes the running build. Pushes to main and tags never cancel each
+# other (each run gets its own group); their publish job is serialized below instead.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      publish: ${{ steps.changes.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # all tags (for the version) and history (for the docs-only check)
 
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
+      - name: Changes
+        id: changes
+        # Decides whether this run publishes: tags always do, pushes to main unless every changed file
+        # is documentation, pull requests never.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false   # a failing git diff is handled below
+          $publish = 'false'
+          if ($env:EVENT_NAME -eq 'push' -and $env:REF_TYPE -eq 'tag') {
+            $publish = 'true'
+          } elseif ($env:EVENT_NAME -eq 'push' -and $env:REF_NAME -eq 'main') {
+            $publish = 'true'
+            # A first push (or a new branch) has an all-zero `before`; a force push may leave it
+            # unreachable. Without a commit to compare against, publish.
+            if ($env:BEFORE -and $env:BEFORE -notmatch '^0+$') {
+              $files = @(git diff --name-only $env:BEFORE $env:SHA)
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Cannot diff $env:BEFORE..$env:SHA; publishing."
+                $global:LASTEXITCODE = 0
+              } else {
+                $docs = '^(docs/|skills/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE)|LICENSE$)|\.md$'
+                $code = @($files | Where-Object { $_ -notmatch $docs })
+                if ($code.Count -eq 0) {
+                  $publish = 'false'
+                  Write-Host "::notice::Only documentation changed; building and testing without publishing."
+                } else {
+                  Write-Host "Changed outside docs: $($code -join ', ')"
+                }
+              }
+            }
+          }
+          Write-Host "Publish: $publish"
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+
       - name: Version
         # Context values reach the script as environment variables, never pasted into its source.
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # v1.2.3 tag -> 1.2.3; otherwise keep the csproj version. Only plain versions are accepted,
-          # because the value ends up in command lines and file names.
+          # v1.2.3 tag -> 1.2.3. Push to main -> <base>-ci.<run number>, where base is the larger of
+          # the csproj <Version> and the patch after the latest stable tag (v1.2.3 -> 1.2.4). Pull
+          # requests keep the csproj version. Only plain versions are accepted, because the value ends
+          # up in command lines and file names.
           $version = ''
           if ($env:REF_TYPE -eq 'tag') {
             $version = $env:REF_NAME.TrimStart('v')
+          } elseif ($env:EVENT_NAME -eq 'push' -and $env:REF_NAME -eq 'main') {
+            $csproj = ([xml](Get-Content src/Vd.Cli/Vd.Cli.csproj -Raw)).Project.PropertyGroup.Version |
+              Where-Object { $_ } | Select-Object -First 1
+            if ($csproj -notmatch '^\d+\.\d+\.\d+$') { throw "csproj <Version> '$csproj' is not like 1.2.3." }
+            $base = [version]$csproj
+            $stable = git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
+              ForEach-Object { [version]$_.Substring(1) } | Sort-Object -Descending | Select-Object -First 1
+            if ($stable) {
+              $next = [version]::new($stable.Major, $stable.Minor, $stable.Build + 1)
+              if ($next -gt $base) { $base = $next }
+            }
+            $version = "$base-ci.$([int]$env:RUN_NUMBER)"
+            Write-Host "csproj $csproj, latest stable tag $(if ($stable) { "v$stable" } else { 'none' }) -> $version"
+          }
+          if ($version) {
             if (-not ($version -match '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')) {
-              throw "Tag '$env:REF_NAME' is not a version like v1.2.3 or v1.2.3-beta.1."
+              throw "'$version' (from $env:REF_NAME) is not a version like 1.2.3 or 1.2.3-beta.1."
             }
             [int]$major = $Matches[1]; [int]$minor = $Matches[2]; [int]$patch = $Matches[3]; $pre = $Matches[4]
           }
@@ -46,10 +115,11 @@ jobs:
 
           # Extension version. Browsers accept up to four dotted numbers (each at most 65535), and
           # addons.mozilla.org signs each version only once. A stable tag v1.2.3 stamps 1.2.3. A prerelease
-          # must not use that number too, so it stamps a version just below it, unique per workflow run:
-          #   v1.2.3-beta.1 -> 1.2.2.<run>        (patch > 0)
-          #   v1.2.0-beta.1 -> 1.1.65535.<run>    (minor > 0)
-          #   v1.0.0-beta.1 -> 0.65535.65535.<run>
+          # (beta tag or main build) must not use that number too, so it stamps a version just below it,
+          # unique per workflow run:
+          #   1.2.3-beta.1 / 1.2.3-ci.42 -> 1.2.2.<run>        (patch > 0)
+          #   1.2.0-beta.1               -> 1.1.65535.<run>    (minor > 0)
+          #   1.0.0-beta.1               -> 0.65535.65535.<run>
           # That sorts after the previous release and earlier prereleases, and before the final 1.2.3.
           if ($version) {
             $numeric = "$major.$minor.$patch"
@@ -62,7 +132,7 @@ jobs:
                 else { throw "A prerelease of 0.0.0 has no extension version below it." }
               $numeric = "$below.$run"
             }
-            Write-Host "Extension version: $numeric"
+            Write-Host "Version: $version, extension version: $numeric"
             foreach ($file in 'extension/manifest.chromium.json', 'extension/manifest.firefox.json') {
               (Get-Content $file -Raw) -replace '"version": "[^"]+"', "`"version`": `"$numeric`"" | Set-Content $file -NoNewline
             }
@@ -83,7 +153,7 @@ jobs:
             Compress-Archive -Path "$dir/*" -DestinationPath "artifacts/vd-tabs-$flavor.zip" -Force
           }
 
-      # $versionArg is $null without a tag, and PowerShell then passes no argument at all.
+      # $versionArg is $null without a version (pull requests), and PowerShell then passes no argument at all.
       - name: Build
         run: |
           $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
@@ -93,8 +163,9 @@ jobs:
         run: dotnet test -c Release --no-build
 
       # Optional: API keys from addons.mozilla.org > Developer Hub > Manage API Keys. With them, stable
-      # tags sign the Firefox add-on so users can install it permanently. Prereleases are not signed:
-      # every signed version stays on addons.mozilla.org for good, and signing must never block a beta.
+      # tags sign the Firefox add-on so users can install it permanently. Prereleases and main builds
+      # are not signed: every signed version stays on addons.mozilla.org for good, and signing must
+      # never block a beta.
       # Signing comes only after the tests pass: AMO signs each version once, so a release that then
       # failed its tests would have used up its version number for nothing.
       # A step's `if` cannot read secrets, so this step only reports whether the keys exist; the secrets
@@ -136,18 +207,28 @@ jobs:
             Compress-Archive -Path "publish/$rid/*" -DestinationPath "artifacts/vd-$env:VERSION_LABEL-$rid.zip" -Force
           }
 
+      # Every run keeps its packages as a workflow artifact, so any main build can be downloaded.
       - uses: actions/upload-artifact@v7
         with:
           name: packages
           path: artifacts/*
 
+  # Pushes to nuget.org: v* tags, and pushes to main that changed more than docs. Only push events
+  # of this repository get here, so pull requests (and forks) never see the secrets or the OIDC token.
   publish:
     needs: build
-    if: github.ref_type == 'tag'
+    if: >-
+      github.repository == 'JKamsker/VirtualDesktopCli' && github.event_name == 'push' &&
+      needs.build.outputs.publish == 'true' &&
+      (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     environment: production
+    # One publish per ref at a time; a running publish is never cancelled.
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
-      contents: write   # create the GitHub release
+      contents: read
       id-token: write   # NuGet Trusted Publishing (OIDC)
     steps:
       - uses: actions/download-artifact@v8
@@ -167,6 +248,19 @@ jobs:
 
       - name: Push to nuget.org
         run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  # GitHub releases are for tags only; main builds stay workflow artifacts.
+  release:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: artifacts
 
       - name: GitHub release
         env:

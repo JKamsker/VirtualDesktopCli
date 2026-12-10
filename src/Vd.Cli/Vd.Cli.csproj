@@ -8,7 +8,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>vd</AssemblyName>
     <RootNamespace>Vd.Cli</RootNamespace>
-    <!-- Local default; the release workflow overrides it from the git tag (v1.2.3 -> 1.2.3). -->
+    <!-- Local default. CI overrides it: a v1.2.3 tag builds 1.2.3; main builds <base>-ci.<run>, where base is
+         the larger of this value and the patch after the latest stable tag. Bump it to start a new minor/major. -->
     <Version>0.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

@@ -26,7 +26,10 @@ param(
     # Where pages, profiles, layout files and failure artifacts go.
     [string] $WorkDir = (Join-Path ([IO.Path]::GetTempPath()) 'vd-e2e'),
     # Seconds to wait for the extension to connect.
-    [int] $ConnectTimeout = 90
+    [int] $ConnectTimeout = 90,
+    # How Edge gets the unpacked extension: 'auto' tries 'switch' (--load-extension plus the feature switch that
+    # re-enables it), then 'devtools-pipe' (CDP Extensions.loadUnpacked); 'plain' is --load-extension alone.
+    [ValidateSet('auto', 'switch', 'plain', 'devtools-pipe')] [string] $LoadStrategy = 'auto'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -206,29 +209,28 @@ function Invoke-BrowserPart {
     }
     $urls | ForEach-Object { Write-Host "  $_" }
 
-    # Branded Edge and Chrome builds stopped honoring --load-extension (Chrome 137+); the feature switch below brings
-    # it back where it still exists. Otherwise the extension is loaded through the DevTools pipe (load-extension.mjs).
-    $common = @('--no-first-run', '--no-default-browser-check', '--disable-sync', '--hide-crash-restore-bubble',
-        '--disable-features=msEdgeWelcomePage,msImplicitSignin', '--start-maximized')
-    $strategies = @(
-        @{ Name = 'command-line'; Wait = 25 },
-        @{ Name = 'devtools-pipe'; Wait = 25 }
-    )
+    # Branded Chrome (137+) and Edge builds ignore --load-extension unless the DisableLoadExtensionCommandLineSwitch
+    # feature is turned off ('switch'). Where that no longer works, the extension is loaded through the DevTools pipe
+    # (Extensions.loadUnpacked, see load-extension.mjs). 'plain' is --load-extension alone, for comparison.
+    $features = 'msEdgeWelcomePage,msImplicitSignin'
+    $common = @('--no-first-run', '--no-default-browser-check', '--disable-sync', '--hide-crash-restore-bubble', '--start-maximized')
+    $strategies = if ($LoadStrategy -eq 'auto') { @('switch', 'devtools-pipe') } else { @($LoadStrategy) }
     $connected = $false
-    foreach ($strategy in $strategies) {
-        $edgeProfile = Join-Path $WorkDir "edge-profile-$($strategy.Name)"
-        Step "start Edge ($($strategy.Name): load the extension)"
-        if ($strategy.Name -eq 'command-line') {
+    foreach ($name in $strategies) {
+        $strategy = @{ Name = $name; Wait = 25 }
+        $edgeProfile = Join-Path $WorkDir "edge-profile-$name"
+        Step "start Edge (load the extension: $name)"
+        if ($name -ne 'devtools-pipe') {
+            $disabled = if ($name -eq 'switch') { "DisableLoadExtensionCommandLineSwitch,$features" } else { $features }
             $edgeArgs = @("--user-data-dir=$edgeProfile", "--remote-debugging-port=$DebugPort", "--load-extension=$extension",
-                '--disable-features=DisableLoadExtensionCommandLineSwitch,msEdgeWelcomePage,msImplicitSignin',
-                '--enable-logging=stderr') + ($common | Where-Object { $_ -notlike '--disable-features=*' }) + $urls
+                "--disable-features=$disabled", '--enable-logging=stderr') + $common + $urls
             Start-Process $edge -ArgumentList ($edgeArgs | ForEach-Object { Quote $_ }) `
-                -RedirectStandardError (Join-Path $WorkDir 'edge-command-line.log') -RedirectStandardOutput (Join-Path $WorkDir 'edge-command-line.out.log')
+                -RedirectStandardError (Join-Path $WorkDir "edge-$name.log") -RedirectStandardOutput (Join-Path $WorkDir "edge-$name.out.log")
         } else {
             $node = (Get-Command node -ErrorAction SilentlyContinue).Source
             if (-not $node) { Write-Host 'node is not installed; cannot try the DevTools pipe.'; continue }
             $helper = Join-Path $PSScriptRoot 'load-extension.mjs'
-            $edgeArgs = @($helper, $edge, $extension, "--user-data-dir=$edgeProfile") + $common + $urls
+            $edgeArgs = @($helper, $edge, $extension, "--user-data-dir=$edgeProfile", "--disable-features=$features") + $common + $urls
             $script:NodeHelper = Start-Process $node -ArgumentList ($edgeArgs | ForEach-Object { Quote $_ }) -PassThru `
                 -RedirectStandardOutput (Join-Path $WorkDir 'edge-devtools-pipe.out.log') -RedirectStandardError (Join-Path $WorkDir 'edge-devtools-pipe.log')
         }
@@ -238,7 +240,7 @@ function Invoke-BrowserPart {
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 2
             if (EdgeConnected) { $connected = $true; break }
-            if (-not $loaded -and $strategy.Name -eq 'command-line' -and (ExtensionRunning)) {
+            if (-not $loaded -and $strategy.Name -ne 'devtools-pipe' -and (ExtensionRunning)) {
                 $loaded = $true
                 Write-Host "  the extension's service worker runs; waiting for it to connect to vd"
                 $deadline = (Get-Date).AddSeconds($ConnectTimeout)
@@ -476,7 +478,12 @@ catch {
 finally {
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     if ($script:NodeHelper) { Stop-Process -Id $script:NodeHelper.Id -Force -ErrorAction SilentlyContinue }
-    if ($script:TerminalProcess) { Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
+    # Only the Terminal this script started: the runner's own console can be a Windows Terminal window too.
+    if ($script:TerminalProcess) {
+        $portable = (Get-Item $TerminalExe).FullName
+        Get-CimInstance Win32_Process -Filter "Name='WindowsTerminal.exe'" | Where-Object ExecutablePath -EQ $portable |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
     foreach ($id in $script:CreatedDesktops) {
         try {
             if ((& $Vd desktop list --json 2> $null | Out-String | ConvertFrom-Json).data | Where-Object id -EQ $id) {

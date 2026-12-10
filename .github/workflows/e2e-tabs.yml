@@ -39,6 +39,19 @@ jobs:
         shell: pwsh
         run: ./tests/e2e/tabs-e2e.ps1 -Vd $env:VD -Part browser -WorkDir (Join-Path $env:RUNNER_TEMP vd-e2e)
 
+      # TEMPORARY experiment (removed again): which ways of loading the unpacked extension work on this Edge.
+      - name: "Experiment: plain --load-extension"
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: ./tests/e2e/tabs-e2e.ps1 -Vd $env:VD -Part browser -LoadStrategy plain -WorkDir (Join-Path $env:RUNNER_TEMP vd-e2e-plain)
+
+      - name: "Experiment: DevTools pipe"
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: ./tests/e2e/tabs-e2e.ps1 -Vd $env:VD -Part browser -LoadStrategy devtools-pipe -WorkDir (Join-Path $env:RUNNER_TEMP vd-e2e-pipe)
+
       # Windows Terminal is not part of the Server images. The portable (unpackaged) zip from its GitHub release needs
       # no Store, App Installer or framework packages. If it cannot be installed, the Terminal part is skipped.
       - name: Install Windows Terminal (portable)

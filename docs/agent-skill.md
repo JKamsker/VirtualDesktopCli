@@ -10,11 +10,20 @@
 
 ## Install
 
-1. Install `vd` 0.2.0 or newer (see the [README](../README.md#install)). The skill checks this first.
+1. Install a `vd` that has `vd layout` (see the [README](../README.md#install)). Until the next stable release, that's a prerelease build: `dotnet tool install -g VirtualDesktopCli --prerelease`. The skill checks this first.
 2. Optional: run `vd setup` so the skill can split browser tabs, not just move whole browser windows.
-3. Copy the `skills/organize-desktops` folder to `~/.claude/skills/`.
+3. Install the skill from the [JKamsker/Skills](https://github.com/JKamsker/Skills) marketplace. In Claude Code:
+
+   ```text
+   /plugin marketplace add JKamsker/Skills
+   /plugin install organize-desktops@jkamsker-skills
+   ```
+
+   Codex works the same way (`codex plugin marketplace add JKamsker/Skills`, then `codex plugin add organize-desktops@jkamsker-skills`). For other agents, or to try local changes, copy the `skills/organize-desktops` folder into the agent's skills directory (for Claude Code: `~/.claude/skills/`).
 
 Then ask Claude to "sort my desktops".
+
+The skill's source of truth is [`skills/organize-desktops`](../skills/organize-desktops/SKILL.md) in this repository, because it changes together with `vd`. The marketplace carries a copy (without the evals): after changing the skill here, copy `SKILL.md` and `scripts/` to `plugins/organize-desktops/skills/organize-desktops/` in JKamsker/Skills and bump the plugin `version` in both its `plugin.json` and `marketplace.json`.
 
 ## Example prompts
 

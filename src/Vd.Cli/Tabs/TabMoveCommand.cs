@@ -31,10 +31,8 @@ public sealed class TabMoveSettings : MutatingSettings
     public bool Follow { get; set; }
 }
 
-public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalog, IWindowHints hints, CliRuntime runtime) : Command<TabMoveSettings>
+public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalog, TabMover mover, CliRuntime runtime) : Command<TabMoveSettings>
 {
-    private static readonly TimeSpan NewWindowTimeout = TimeSpan.FromSeconds(5);
-
     public sealed record StepView(string Kind, string App, string? Window, IReadOnlyList<TabView> Tabs);
 
     public sealed record SkippedView(TabView Tab, string Reason);
@@ -91,7 +89,7 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
             {
                 try
                 {
-                    done.Add((step, Execute(step, desktop)));
+                    done.Add((step, mover.Execute(step, desktop)));
                 }
                 catch (CliException ex)
                 {
@@ -129,57 +127,6 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
             runtime.Warn($"Did not move {TabFormat.Subject(step.Tabs)}: {error.Message}");
         return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
             $"{failed.Count} of {plan.Steps.Count} moves failed."));
-    }
-
-    private WindowInfo? Execute(TabMoveStep step, DesktopInfo desktop)
-    {
-        switch (step.Kind)
-        {
-            case TabMoveKind.WholeWindow:
-                runtime.Trace($"moving whole window {step.Window!.HandleHex} to desktop {desktop.Number}");
-                shell.MoveWindow(step.Window.Handle, desktop.Id);
-                return step.Window;
-
-            case TabMoveKind.ExistingWindow:
-                runtime.Trace($"moving {step.Tabs.Count} {step.App} tabs into window {step.Window!.HandleHex}");
-                step.Session!.Connection.Move(step.Tabs.Select(t => t.TabId!.Value).ToList(), step.BrowserWindowId);
-                return step.Window;
-
-            default:
-                var processName = TabApps.ProcessName(step.App);
-                var before = shell.GetWindows().Select(w => w.Handle).ToHashSet();
-                runtime.Trace($"moving {step.Tabs.Count} {step.App} tabs into a new window");
-                var created = step.Session!.Connection.Move(step.Tabs.Select(t => t.TabId!.Value).ToList(), null);
-
-                var window = WaitForNewWindow(processName, before, step.Tabs[0].Title)
-                    ?? throw CliException.Conflict(
-                        $"Moved {step.Tabs.Count} {TabApps.DisplayName(step.App)} tab(s) into a new window, but could not find that window to move it to desktop {desktop.Number}.",
-                        "Run 'vd window list' and move the new window with 'vd window move'.");
-
-                // vd knows this pair for certain; later runs can tell the window apart even if its title is not unique.
-                hints.Remember(step.App, new Dictionary<int, nint> { [created.WindowId] = window.Handle });
-                shell.MoveWindow(window.Handle, desktop.Id);
-                return window;
-        }
-    }
-
-    private WindowInfo? WaitForNewWindow(string? processName, HashSet<nint> before, string firstTitle)
-    {
-        var deadline = DateTime.UtcNow + NewWindowTimeout;
-        while (true)
-        {
-            var fresh = shell.GetWindows()
-                .Where(w => !before.Contains(w.Handle) && w.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (fresh.Count == 1)
-                return fresh[0];
-            // Several new windows (the user opened one meanwhile): only a title match is safe to move.
-            if (fresh.Count > 1)
-                return fresh.FirstOrDefault(w => BrowserWindowMatcher.TitleMatches(w.Title, firstTitle));
-            if (DateTime.UtcNow >= deadline)
-                return null;
-            Thread.Sleep(150);
-        }
     }
 
     private static string Describe(TabMovePlan plan, IReadOnlyList<(TabMoveStep Step, WindowInfo? Window)> steps, DesktopInfo desktop)

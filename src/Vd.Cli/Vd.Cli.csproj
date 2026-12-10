@@ -30,10 +30,7 @@
   <ItemGroup>
     <!-- The tabs extension ships with the tool; 'vd setup' copies it to %LOCALAPPDATA%\vd\extension.
          Release builds also carry the Mozilla-signed vd-tabs-firefox.xpi, which only exists after signing. -->
-    <None Include="..\..\extension\background.js;..\..\extension\manifest.*.json;..\..\extension\*.xpi"
-          Link="extension\%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest"
-          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\extension\background.js;..\..\extension\manifest.*.json;..\..\extension\*.xpi" Link="extension\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -45,6 +42,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
     <PackageReference Include="Spectre.Console" Version="0.57.2" />
     <PackageReference Include="Spectre.Console.Cli" Version="0.57.2" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
 
   <ItemGroup>

@@ -23,7 +23,7 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     private Guid _current = Id(1);
 
-    public List<string> Calls { get; } = [];
+    public CallLog Calls { get; } = new("shell");
 
     public nint Foreground { get; set; } = 0x200;
 

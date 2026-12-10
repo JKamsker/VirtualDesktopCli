@@ -10,6 +10,7 @@ vd desktop rename current Mail
 vd window list proc:code --json          # machine-readable
 vd tab list --group-by domain            # what are all those tabs?
 vd tab move domain:atlassian.net Orion --all   # Jira tabs → the "Orion" desktop
+vd layout apply work.vd.yaml                 # arrange everything from a file; undo with: vd layout rollback
 ```
 
 **Requires Windows 11 24H2 (build 26100) or newer.** The shell API is undocumented, and its vtable layout changes between releases. Run `vd doctor` to check your machine.
@@ -81,6 +82,12 @@ vd
 │   ├── rename (name) <TAB> [TITLE]  [--clear]   (Windows Terminal tabs)
 │   ├── focus (go) <TAB>             switch to its desktop and bring it up
 │   └── close <TAB>                  DESTRUCTIVE  [--all] [--yes]   (browser tabs only)
+├── layout (l)               Arrange desktops, windows and tabs from a layout file, and roll it back
+│   ├── plan <FILE>                  numbered changes; changes nothing
+│   ├── apply <FILE>                 journaled, asks first  [--dry-run] [--yes]
+│   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [--yes]
+│   ├── save <FILE>                  current state as a layout file  [--force]
+│   └── history                      past applies
 ├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
 └── doctor                   Check whether vd works with this Windows build (and which browsers are connected)
 ```
@@ -143,12 +150,78 @@ The store route turns on once the extension is listed: set `BrowserSetup.EdgeSto
 
 **Privacy:** the extension can read every tab's title and URL. It talks only to the `vd.exe` the browser starts on this machine. That process talks only to `vd` commands run by the same Windows user, over a named pipe restricted to that user. Nothing is sent anywhere else.
 
+## Layout files
+
+A layout file says where things belong; `vd` works out the moves. Apply it, and if you don't like the result, roll it back.
+
+```yaml
+# work.vd.yaml
+version: 1
+desktops:                       # listed order = target order (only enforced with options.order: true)
+  - name: Main                  # matched by name, case-insensitively; created if missing
+    windows:                    # WINDOW selectors, as in `vd window list`
+      - proc:spotify
+      - proc:1password
+    tabs:                       # TAB selectors, as in `vd tab list`
+      - domain:bing.com
+  - name: Orion
+    from: 4                     # claim existing desktop 4 (number or name) and rename it
+    windows:
+      - proc:rider64
+      - title:orion-billing
+    tabs:
+      - match: url:github.com/northwind/orion-billing
+        window: own             # these tabs get a browser window of their own
+      - domain:claude.ai        # short for { match: domain:claude.ai, window: any }
+terminal:                       # Windows Terminal tab titles
+  - tab: terminal:0x40E0E:1
+    title: devtools claude
+options:
+  others: stay                  # or a desktop name: every window no rule matched goes there
+  order: false                  # true: reorder desktops to the order above
+```
+
+JSON with the same shape works too (`work.json`).
+
+```text
+vd layout plan work.vd.yaml              # numbered changes + notes; changes nothing
+vd layout apply work.vd.yaml --dry-run   # the same plan, as apply reports it
+vd layout apply work.vd.yaml             # shows the plan, then asks "Apply N changes?"
+vd layout apply work.vd.yaml --yes       # scripts and agents
+vd layout rollback                       # undo the latest apply (asks; --yes, --dry-run)
+vd layout history                        # past applies: id, time, file, changes, failed, rolled back
+vd layout save today.vd.yaml             # the current state as a layout file (--force to overwrite)
+```
+
+**How a layout is resolved:**
+- Only what a rule matches moves. Everything else stays where it is, unless `options.others` names a desktop.
+- An item matched by rules of two different desktops is an error (exit 2) that names the item and both rules with their lines. Overlapping rules within one desktop are fine.
+- Tab rules win over window rules for the tabs they match. A browser window matched by a window rule moves with its other tabs, after the matched ones have left. A window whose every tab is matched by tab rules is placed by those alone.
+- Tabs move the way `vd tab move` moves them: into a window of that browser already on the target desktop, as a whole window, or in a new window. Tabs are never added to a window that is about to leave the desktop. `window: own` always gives the matched tabs a window of their own; once they have one there, applying again leaves them alone.
+- `from:` can't point at a desktop another entry claims or names, and can't rename a desktop to a name an unlisted desktop already has.
+- Pinned windows are skipped with a note. Tabs of browsers without the extension can't match; the plan says so.
+- Terminal tabs are renamed only in windows on the current desktop; the others become notes.
+- Mistakes in the file (unknown keys, wrong types, bad selectors, YAML syntax) are usage errors (exit 2) that give the line.
+
+**Apply** makes the changes in this order: desktops (create, rename, reorder), Terminal titles (before their windows can leave the current desktop), tabs, windows. You stay on the desktop you were looking at. A failing change does not stop the rest: `data.failed` lists it with the reason, and the exit code is non-zero. In a terminal, `apply` shows the plan and asks; otherwise it needs `--yes` (see [Prompts](#prompts-and-non-interactive-use)).
+
+**Journal and rollback.** Before each change, `apply` records it, together with what it takes to undo it, in `%LOCALAPPDATA%\vd\layouts\journal\<yyyyMMdd-HHmmss>.json` (the newest 20 are kept). Even an interrupted or partly failed apply can therefore be rolled back. `vd layout rollback [ID]` undoes the latest apply that wasn't rolled back yet (or the one you name), newest change first:
+- windows go back to their desktop, unless they were closed;
+- tabs go back into their browser window, at its end; if that window has closed, they are gathered in a new window on its desktop;
+- Terminal titles and desktop names go back, unless you changed them since;
+- the desktop order goes back;
+- desktops the layout created are removed, but only if they are empty.
+
+Every undo checks the live state first, so rolling back a journal again only undoes what is left of it.
+
+**Save** writes one entry per desktop. Windows become `proc:NAME` when all of an app's windows share a desktop, otherwise one `title:` rule per window (its handle when the title isn't unique). Browser tabs become `url:<exact URL>` (the tab id when the URL is open on several desktops), and their windows get no window rule. Pinned windows and Terminal titles are not saved. `save` checks that planning the file right away changes nothing.
+
 ## Agent skill: organize-desktops
 
 [`skills/organize-desktops`](skills/organize-desktops/SKILL.md) is a Claude skill built on `vd`. It works like this:
 1. It takes a snapshot of all desktops, windows and tabs.
-2. It proposes named desktops per project or topic, as an ASCII map with a numbered change list. You can say how many desktops you want, and whether existing ones may be renamed or repurposed.
-3. After you accept or adjust the plan, it creates the desktops, moves windows and tabs, and names generic Terminal tabs after what they do.
+2. It proposes named desktops per project or topic, as an ASCII map plus a layout file, and shows the numbered change list `vd layout plan` makes of it. You can say how many desktops you want, and whether existing ones may be renamed or repurposed.
+3. After you accept or adjust the plan, it applies the layout file (creating desktops, moving windows and tabs, naming generic Terminal tabs after what they do) and offers `vd layout rollback` if you don't like the result.
 
 To use it, copy the folder to `~/.claude/skills/`, then ask Claude to "sort my desktops".
 
@@ -164,13 +237,13 @@ All flags come **after** the command (`vd desktop list --json`, not `vd --json d
 | `--verbose` | all | Diagnostic detail on stderr |
 | `--no-color` | all | Plain output. `NO_COLOR` is honored too |
 | `--dry-run` | mutating (and `tab focus`) | Print the plan and exit. Changes nothing, never prompts |
-| `-y`, `--yes` | `desktop remove`, `tab close` | Confirm without prompting |
+| `-y`, `--yes` | `desktop remove`, `tab close`, `layout apply`, `layout rollback` | Confirm without prompting |
 | `-h`, `--help` / `-v`, `--version` | all / root | Print to stdout, exit 0 |
 
 **Output-mode precedence:** `--json` / `--output` → `VD_OUTPUT` env var (`human`/`json`) → `human`.
 `--json` combined with `--output human` is a usage error, and so is an invalid `VD_OUTPUT` (exit 2).
 
-There is no config file: everything `vd` needs is read live from the shell.
+There is no config file: everything `vd` needs is read live from the shell. The only state `vd` keeps is the layout journal (see [Layout files](#layout-files)) and a cache of browser window handles, both under `%LOCALAPPDATA%\vd`.
 
 ## Output contract
 
@@ -193,7 +266,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 ## Prompts and non-interactive use
 
 - `vd` never reads stdin.
-- Only `desktop remove` and `tab close` ask for confirmation, and only when all of these hold: human mode, no `--quiet`, and stdin and stderr are both terminals. The prompt goes to stderr.
+- Only `desktop remove`, `tab close`, `layout apply` and `layout rollback` ask for confirmation, and only when all of these hold: human mode, no `--quiet`, and stdin and stderr are both terminals. The prompt goes to stderr.
 - Otherwise it refuses with exit 2 and the hint *"Re-run with --dry-run to preview, or --yes to confirm."*
 - Answering *no* is an explicit cancellation (exit 10).
 - `--dry-run` wins over `--yes`.
@@ -203,7 +276,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 | Code | Meaning | `error.kind` |
 |---|---|---|
 | 0 | Success | |
-| 1 | Shell call failed or unexpected error (a diagnostic log is written), or the browser extension failed or did not answer | `shell_error`, `internal`, `browser_error` |
+| 1 | Shell call failed or unexpected error (a diagnostic log is written), the browser extension failed or did not answer, or the layout journal could not be written | `shell_error`, `internal`, `browser_error`, `journal_error` |
 | 2 | Usage error, ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
 | 5 | Desktop, window or file not found | `not_found` |
 | 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported, `vd doctor` found vd cannot work here | `conflict`, `unsupported` |
@@ -221,10 +294,11 @@ src/Vd.Cli/
   Common/               global flags, output runtime + JSON envelope, confirmation, errors, DI bridge
   Desktops/             one file per desktop command + selector + formatting
   Windows/              one file per window command + selector + formatting
-  Tabs/                 one file per tab command + selector, catalog, move planner, window matcher
+  Tabs/                 one file per tab command + selector, catalog, move planner + mover, window matcher
     Bridge/             native-messaging host (vd.exe started by the browser) and named-pipe client
     Terminal/           Windows Terminal tabs via UI Automation
     Setup/              extension install + native-host registration
+  Layouts/              one file per layout command + parser, planner, executor, undo, journal, exporter
   Doctor/
   Shell/                IVirtualDesktopShell abstraction + COM implementation
     Interop/            ported COM interfaces, HSTRING marshalling, P/Invoke, UI Automation

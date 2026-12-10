@@ -3,6 +3,7 @@ using Spectre.Console.Cli;
 using Vd.Cli.Common;
 using Vd.Cli.Desktops;
 using Vd.Cli.Doctor;
+using Vd.Cli.Layouts;
 using Vd.Cli.Setup;
 using Vd.Cli.Shell;
 using Vd.Cli.Tabs;
@@ -34,6 +35,7 @@ public static class Program
         services.AddSingleton<ITerminalTabs, UiaTerminalTabs>();
         services.AddSingleton<ISetupEnvironment, SystemSetupEnvironment>();
         services.AddSingleton<IWindowHints>(_ => new FileWindowHints());
+        services.AddSingleton<ILayoutJournal>(_ => new FileLayoutJournal());
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config => Configure(config, runtime));
@@ -48,7 +50,11 @@ public static class Program
         services.AddSingleton(new DiagnosticLog());
         services.AddSingleton<WindowPinning>();
         services.AddSingleton<TabCatalog>();
+        services.AddSingleton<TabMover>();
         services.AddSingleton<BrowserSetup>();
+        services.AddSingleton<LayoutPlanner>();
+        services.AddSingleton<LayoutExecutor>();
+        services.AddSingleton<LayoutUndo>();
     }
 
     public static void Configure(IConfigurator config, CliRuntime runtime)
@@ -181,6 +187,35 @@ public static class Program
                 .WithExample("tab", "close", "domain:youtube.com", "--all", "--dry-run")
                 .WithExample("tab", "close", "edge:1234", "--yes");
         }).WithAlias("t");
+
+        config.AddBranch("layout", layout =>
+        {
+            layout.SetDescription("Arrange desktops, windows and tabs from a layout file, and roll the change back");
+
+            layout.AddCommand<LayoutPlanCommand>("plan").WithData("layout plan")
+                .WithDescription("Show the numbered changes a layout file would make. Changes nothing")
+                .WithExample("layout", "plan", "work.vd.yaml")
+                .WithExample("layout", "plan", "work.vd.yaml", "--json");
+
+            layout.AddCommand<LayoutApplyCommand>("apply").WithData("layout apply")
+                .WithDescription("Apply a layout file; every change is journaled first so it can be rolled back. Asks first")
+                .WithExample("layout", "apply", "work.vd.yaml", "--dry-run")
+                .WithExample("layout", "apply", "work.vd.yaml", "--yes");
+
+            layout.AddCommand<LayoutRollbackCommand>("rollback").WithData("layout rollback")
+                .WithDescription("Undo the latest (or a given) layout apply. Asks first")
+                .WithExample("layout", "rollback", "--dry-run")
+                .WithExample("layout", "rollback", "20261210-101500", "--yes");
+
+            layout.AddCommand<LayoutSaveCommand>("save").WithData("layout save")
+                .WithDescription("Write the current desktops, windows and tabs as a layout file")
+                .WithExample("layout", "save", "today.vd.yaml")
+                .WithExample("layout", "save", "today.json", "--force");
+
+            layout.AddCommand<LayoutHistoryCommand>("history").WithData("layout history")
+                .WithDescription("List past layout applies and whether they were rolled back")
+                .WithExample("layout", "history");
+        }).WithAlias("l");
 
         config.AddCommand<SetupCommand>("setup").WithData("setup")
             .WithDescription("Connect browsers for the tab commands: register vd and walk through adding its extension")

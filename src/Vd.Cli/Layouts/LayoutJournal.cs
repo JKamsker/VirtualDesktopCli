@@ -1,0 +1,188 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Vd.Cli.Common;
+
+namespace Vd.Cli.Layouts;
+
+/// <summary>
+/// Where <c>layout apply</c> records what it changes, so <c>layout rollback</c> can undo it. Apply saves the record
+/// before each change and again after it, so even an interrupted run leaves an accurate trail. Tests use a fake.
+/// </summary>
+public interface ILayoutJournal
+{
+    /// <summary>A fresh, sortable id (yyyyMMdd-HHmmss, with a suffix if that second is taken).</summary>
+    string NewId(DateTimeOffset time);
+
+    void Save(LayoutJournalRecord record);
+
+    /// <summary>Every kept record, newest first.</summary>
+    IReadOnlyList<LayoutJournalRecord> List();
+}
+
+/// <summary>One <c>layout apply</c> run.</summary>
+public sealed class LayoutJournalRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public DateTimeOffset Time { get; set; }
+
+    /// <summary>Full path of the layout file that was applied.</summary>
+    public string File { get; set; } = string.Empty;
+
+    public int Planned { get; set; }
+    public List<LayoutJournalStep> Steps { get; set; } = [];
+
+    /// <summary>Set once a rollback undid everything it could without a failure.</summary>
+    public DateTimeOffset? RolledBackAt { get; set; }
+
+    /// <summary>Steps the last rollback attempt could not undo; a later rollback of this id tries again.</summary>
+    public int RollbackFailed { get; set; }
+
+    [JsonIgnore]
+    public int Done => Steps.Count(s => s.Status == LayoutJournalStep.DoneStatus);
+
+    [JsonIgnore]
+    public int Failed => Steps.Count(s => s.Status == LayoutJournalStep.FailedStatus);
+}
+
+/// <summary>
+/// One change and what it takes to invert it. Written with status <c>pending</c> before the change, then
+/// <c>done</c> or <c>failed</c>. Rollback inverts all three: each undo first checks whether there is anything to undo.
+/// </summary>
+public sealed class LayoutJournalStep
+{
+    public const string PendingStatus = "pending";
+    public const string DoneStatus = "done";
+    public const string FailedStatus = "failed";
+
+    public string Kind { get; set; } = string.Empty;
+    public string Status { get; set; } = PendingStatus;
+    public string? Error { get; set; }
+
+    /// <summary>The change as the plan described it.</summary>
+    public string Text { get; set; } = string.Empty;
+
+    /// <summary>desktop.*: the desktop (for desktop.create, set once it exists).</summary>
+    public Guid? DesktopId { get; set; }
+    public string? OldName { get; set; }
+    public string? NewName { get; set; }
+
+    /// <summary>desktop.move: 0-based positions.</summary>
+    public int? OldPosition { get; set; }
+    public int? NewPosition { get; set; }
+
+    /// <summary>window.move, whole-window tab.move and terminal.rename: the window handle.</summary>
+    public long? Window { get; set; }
+    public string? Process { get; set; }
+    public string? Title { get; set; }
+    public Guid? FromDesktopId { get; set; }
+    public Guid? ToDesktopId { get; set; }
+
+    /// <summary>terminal.rename: 0-based tab position and the titles before and after.</summary>
+    public int? TabIndex { get; set; }
+    public string? OldTitle { get; set; }
+    public string? NewTitle { get; set; }
+
+    /// <summary>tab.move: the browser (<see cref="Tabs.TabApps"/> key), how the tabs moved, and where each one was.</summary>
+    public string? App { get; set; }
+    public string? Mode { get; set; }
+    public List<LayoutJournalTab>? Tabs { get; set; }
+}
+
+/// <param name="WindowId">The browser's id of the window the tab was in.</param>
+/// <param name="Index">Its position there; tabs return to the end of the window, the bridge cannot insert at a position.</param>
+public sealed record LayoutJournalTab(int TabId, int WindowId, int Index, Guid? DesktopId, string Title, string? Url);
+
+/// <summary>JSON files in %LOCALAPPDATA%\vd\layouts\journal, one per apply. Keeps the newest <see cref="Capacity"/>.</summary>
+public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
+{
+    public const int Capacity = 20;
+
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    public string Directory { get; } = directory ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "vd", "layouts", "journal");
+
+    public string NewId(DateTimeOffset time)
+    {
+        var id = time.ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var candidate = id;
+        for (var n = 2; File.Exists(PathOf(candidate)); n++)
+            candidate = $"{id}-{n}";
+        return candidate;
+    }
+
+    public void Save(LayoutJournalRecord record)
+    {
+        var path = PathOf(record.Id);
+        bool isNew;
+        try
+        {
+            System.IO.Directory.CreateDirectory(Directory);
+            isNew = !File.Exists(path);
+
+            // Write a temp file and swap it in, so a crash mid-write never leaves a truncated journal.
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(record, Options));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CliException("journal_error", ExitCodes.Error, $"Cannot write the layout journal {path}: {ex.Message}",
+                $"vd stops before changing anything it could not record. Check that {Directory} is writable.");
+        }
+
+        if (isNew)
+            Prune();
+    }
+
+    public IReadOnlyList<LayoutJournalRecord> List()
+    {
+        if (!System.IO.Directory.Exists(Directory))
+            return [];
+
+        var records = new List<LayoutJournalRecord>();
+        foreach (var file in System.IO.Directory.EnumerateFiles(Directory, "*.json"))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<LayoutJournalRecord>(File.ReadAllText(file), Options) is { Id.Length: > 0 } record)
+                    records.Add(record);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // A damaged or foreign file is not a journal; history and rollback skip it.
+            }
+        }
+
+        return records.OrderByDescending(r => r.Time).ThenByDescending(r => SortKey(r.Id)).ToList();
+    }
+
+    /// <summary>Ids sort by time, then by the suffix of a second that was taken ("…-2" after "…", "…-10" after "…-9").</summary>
+    private static (string Time, int Suffix) SortKey(string id)
+    {
+        var dash = id.LastIndexOf('-');
+        return dash > 9 && int.TryParse(id.AsSpan(dash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+            ? (id[..dash], n)
+            : (id, 1);
+    }
+
+    private void Prune()
+    {
+        var files = System.IO.Directory.EnumerateFiles(Directory, "*.json")
+            .OrderByDescending(f => SortKey(Path.GetFileNameWithoutExtension(f)))
+            .Skip(Capacity);
+        foreach (var file in files)
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private string PathOf(string id) => Path.Combine(Directory, id + ".json");
+}

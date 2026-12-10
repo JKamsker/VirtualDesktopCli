@@ -1,6 +1,6 @@
 ---
 name: organize-desktops
-description: Tidy up Windows 11 virtual desktops with the `vd` CLI. Takes a snapshot of every desktop, window, browser tab and Windows Terminal tab, proposes a grouping into named virtual desktops as an ASCII map with a numbered change list, lets the user adjust it, then applies it (creates and names desktops, moves windows, splits browser tabs into per-group windows, names generic Terminal tabs) and verifies the result. Use this whenever the user wants to organize, sort, group, declutter or clean up their desktops, windows or tabs, says they have too many tabs or windows open, wants one desktop per project or topic, asks where things should go, or wants Terminal tabs named after what they do, even if they never say "vd" or "virtual desktop".
+description: Tidy up Windows 11 virtual desktops with the `vd` CLI. Takes a snapshot of every desktop, window, browser tab and Windows Terminal tab, proposes a grouping into named virtual desktops as an ASCII map plus a `vd` layout file whose numbered change list comes from `vd layout plan`, lets the user adjust it, then applies it in one journaled step (creates and names desktops, moves windows, splits browser tabs into per-group windows, names generic Terminal tabs), verifies the result and offers a one-command rollback. Use this whenever the user wants to organize, sort, group, declutter or clean up their desktops, windows or tabs, says they have too many tabs or windows open, wants one desktop per project or topic, asks where things should go, or wants Terminal tabs named after what they do, even if they never say "vd" or "virtual desktop".
 ---
 
 # Organize desktops
@@ -44,7 +44,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File <skill-dir>/scripts/snap
 - `-Content` reads what generic Terminal tabs are doing: the working folder (`cwd=`) and the last command (`last=`). Terminal only lets other programs see tabs of windows **on the current desktop**. Entries elsewhere are marked `partial (other tabs hidden)`: you only know their active tab, and its id is `terminal:0x…:active` ("whichever tab is selected"), not a tab number.
 - `UNKNOWN DESKTOP` lists windows `vd` could not place on a desktop. Leave them out of the plan, or move them by handle if the user wants.
 - `<- this session` marks the foreground window, normally the terminal running you. Moving it takes the conversation out of the user's sight, so keep it where it is unless the user agrees. If nothing is marked (another window was in front), leave every terminal that looks like an agent session (Claude Code titles start with ✳ ◐ ◑) where it is, and say which one you assumed is yours.
-- Keep the `-Json` output of the same script (`snapshot.ps1 -Json > before.json`, in a scratch folder) if you want to offer an undo later.
+- You don't need to keep a "before" snapshot for undo: `vd layout apply` journals every change, and `vd layout rollback` reverses it.
 
 ## 3. Find the groups
 
@@ -66,7 +66,44 @@ Rules of thumb, and why they matter:
 
 ## 4. Propose
 
-Show the target layout as an ASCII map, one block per desktop. Then show a numbered change list and your assumptions. Use plain box-drawing characters and no emoji, so columns stay aligned in any terminal. Example:
+Write the proposal **as a layout file** and let `vd` turn it into the change list. That gives exact numbering, conflict checks and notes, and the same file is what gets applied.
+
+**a. Write the layout file** in a scratch folder (your scratchpad, or `$env:TEMP\organize-desktops\`), never in the user's project. Name the desktops; under each, list what goes there. Use the exact handles and tab ids from the snapshot: the file is applied minutes later, so precision beats durable patterns.
+
+```yaml
+# proposal.vd.yaml
+version: 1
+desktops:
+  - name: Main                      # existing desktop, matched by name: kept
+    tabs:
+      - edge:1128593905             # joins the Edge window already on Main
+  - name: Orion
+    from: 4                         # existing desktop 4, renamed "Orion" (only if renaming is allowed)
+    windows:
+      - 0x5D0A12
+  - name: Tickets                   # not there yet: created
+    windows:
+      - 0x109D8
+    tabs:
+      - edge:1128593928,edge:1128593931,edge:1128593940,edge:1128593944
+  - name: Reviews
+    tabs:
+      - match: edge:1128594065,edge:1128594106
+        window: own                 # a window of their own, even where Edge already has one
+terminal:
+  - tab: terminal:0x82020E:1
+    title: sandbox
+```
+
+- Only what a rule names moves; everything else stays. Leave out anything that stays where it is, and never list this session's terminal. Leave `options.others` at its default (`stay`) unless the user asks to sweep leftovers somewhere.
+- A comma-separated id list is one rule. `vd` moves tabs the gentlest way: it joins a browser window already on that desktop, moves a whole window when all of its tabs are listed, or opens a new window. `window: own` keeps tabs in a window of their own, e.g. separating "Reviews" from leftovers on Main.
+- Existing desktops: list them by their current name. Renaming one is `from: <number>` plus the new `name:`. New desktops are created at the end; add `options: { order: true }` only if the user asked for an order.
+- Terminal titles go under `terminal:`. They can only be set in windows on the current desktop; `vd` turns the others into notes, which become follow-ups (step 6). Titles are set before any window moves, so a Terminal window that moves away still gets its name.
+- A layout never removes a desktop. If the plan needs one gone, that is a separate `vd desktop remove`, only with the user's explicit yes, after the apply.
+
+**b. Run `vd layout plan <file>`.** It only reads. It prints the numbered changes in the order they will be applied, plus notes: rules that match nothing, pinned windows, Terminal tabs on other desktops, browsers without the extension. Add `--json` to read it as data. If it reports an error (an item matched by rules of two desktops, an unknown key, a bad selector), the message names the line: fix the file and plan again.
+
+**c. Show** the target layout as an ASCII map, one block per desktop, then the change list exactly as `vd layout plan` printed it, then your assumptions and the plan's notes. Use plain box-drawing characters and no emoji, so columns stay aligned in any terminal. Example:
 
 ```
 ┌─ 1  Main ──────────────────────────────────── keep
@@ -83,47 +120,48 @@ Show the target layout as an ASCII map, one block per desktop. Then show a numbe
 │  tabs      Edge (new window): PROJ-603, BILL list, OPS-65, Business Cases
 └
 
-Changes (6)
-  1. create desktop "Tickets"
-  2. rename desktop 4 "Desktop 4" → "Orion"
-  3. rename tab   terminal:0x82020E:1 "PowerShell"     → "sandbox"
-  4. move tabs    edge:1128593928,…  (4, new window)   → Tickets
-  5. move window  VS Code 0x109D8                      → Tickets
-  6. move window  Teams 0x20688                        → Comms
+Changes (6) for proposal.vd.yaml                  (from 'vd layout plan')
+  1. create desktop 'Tickets'
+  2. rename desktop 4 'Desktop 4' → 'Orion'
+  3. rename tab terminal:0x82020E:1 'PowerShell' → 'sandbox'
+  4. move tabs edge:1128593928,edge:1128593931,… (+2) (4 tabs, new window) → Tickets
+  5. move window 0x109D8 Code 'issue-4711-receipt-total - …' → Tickets
+  6. move window 0x20688 ms-teams 'Teams' → Comms
 
 Assumptions: up to 7 desktops; existing desktops may be renamed; this terminal stays on "vd".
 Duplicates (not touched): Notifications ×2, Timesheet ×2.
+Layout file: C:\Users\me\AppData\Local\Temp\organize-desktops\proposal.vd.yaml
 ```
 
 End with a short question that invites changes. For example: *"Apply this? Or adjust: 'merge Tickets into Main', 'only 4 desktops', 'leave Teams where it is', 'call it Bugs'."* Then **stop and wait.** The user owns their desktops, and a wrong move scatters their work.
 
-When the user adjusts, update the plan and show the map again (the changed blocks are enough if it's long). Repeat until they accept.
+When the user adjusts, edit the layout file, run `vd layout plan` again, and show the map again (the changed blocks are enough if it's long) with the new change list. Repeat until they accept.
 
 ## 5. Apply
 
-Desktop numbers shift when desktops are created, so after step 1 refer to desktops **by name**. Window handles and tab ids stay valid throughout. The exception is `terminal:0x…:active`: it means "the tab selected in that window", so it follows the selection, and once the window is on the current desktop `vd tab list` shows its real tab numbers instead.
+Once the user accepts, apply the file in one step:
 
-Apply in this order:
+```
+vd layout apply <file> --yes --json
+```
 
-1. **Desktops:** `vd desktop create --name "Tickets"`, `vd desktop rename 4 "Orion"`. Reorder only if the user asked (`vd desktop move "Comms" 2`).
-2. **Terminal tabs first, before anything moves:** `vd tab rename terminal:0x40E0E:2 "sandbox dev server"`. Renaming only works while the window is on the current desktop, so a Terminal window you are about to move away can only be renamed now. For windows already on other desktops, list the renames as follow-ups (`vd tab focus <id>` takes the user there, after which the rename works). Don't switch desktops on your own.
-3. **Tabs**, one command per group. A comma-separated id list moves exactly those tabs into one window, without `--all`:
-   ```
-   vd tab move edge:11,edge:12,edge:13 "Tickets" --json
-   ```
-   `vd` picks the gentlest route. It joins a browser window already on that desktop, moves a whole window when all of its tabs are listed, or opens a new window and moves it. Add `--new-window` to split tabs into their own window on a desktop that already has one of that browser. That includes the desktop they're on now, e.g. separating "Reviews" from leftovers on Main.
-4. **Windows:** `vd window move 0x109D8 "Tickets"`. Several at once: one command per handle.
+`--yes` is needed because you are not at an interactive terminal; the user's acceptance is the confirmation. `vd` plans again against the current state, then makes the changes in the plan's order (desktops, Terminal titles, tabs, windows). Before each change it writes a journal entry, so everything it did can be undone. It keeps the user on the desktop they're looking at.
 
-Run with `--json` and read `ok` and `data` instead of parsing text. When some steps of one command fail, `ok` is `false` but `data` still lists what moved (`data.failed` holds the rest, with reasons). `vd` keeps the user on the desktop they're looking at; never add `--follow` unless asked. Unless asked, never run `vd desktop remove`, `vd tab close` or anything else that deletes. If a step fails, carry on with the rest and report it.
+Read `ok` and `data` instead of parsing text. `data.journal` is the id of this run. If some changes fail, `ok` is `false`, but the others were still made: `data.changes` has each one's `status` (`done` or `failed`), and `data.failed` lists the failures with reasons. Report them; don't retry blindly. If something changed since the plan (a window closed, a tab moved), the new plan reflects it, and `data.notes` says what no longer matched.
+
+Unless asked, never run `vd desktop remove`, `vd tab close` or anything else that deletes. Never add `--follow` or switch desktops on your own.
 
 ## 6. Verify and report
 
 Run the snapshot again and show the final map. If anything is not where the plan said, say what and why:
+- a change that failed (from `data.failed`),
 - a tab in an unidentified window,
 - a partial Terminal window that moved with tabs you couldn't see,
 - a browser without the extension.
 
-Finish with what's left for the user: Terminal tabs to rename after visiting their desktop, duplicates, and `vd setup` for unconnected browsers. If you kept `before.json`, offer to undo.
+Finish with what's left for the user: Terminal tabs to rename after visiting their desktop (`vd tab focus <id>` takes them there; then `vd tab rename`), duplicates, and `vd setup` for unconnected browsers.
+
+Always offer the undo: *"Not what you wanted? I can roll all of it back with `vd layout rollback`."* If the user says yes, preview with `vd layout rollback --dry-run --json`, then run `vd layout rollback --yes --json`. It undoes the latest apply, newest change first: windows and tabs go back, names and titles go back, and desktops the layout created are removed if they are empty. A desktop the user has since put windows on is kept, and the rollback says so. `vd layout history` lists past applies.
 
 ## Command reference
 
@@ -131,6 +169,8 @@ Everything the skill needs, so there's no need to check `--help`. DESKTOP is a n
 
 | Purpose | Command |
 |---|---|
+| Layouts | `vd layout plan FILE [--json]` (read-only) · `vd layout apply FILE --yes --json` · `vd layout rollback [ID] --yes --json` · `vd layout history` · `vd layout save FILE` (current state as a layout file) |
+| Layout rules | windows: `0x…` handle, `proc:NAME`, `title:TEXT` · tabs: ids (`edge:1,edge:2`), `domain:`, `url:`, `title:`, `group:`, `window:0x…`, or `{ match: …, window: own }` · `from: N` claims and renames an existing desktop |
 | Desktops | `vd desktop list` · `create --name N` · `rename DESKTOP NAME` · `move DESKTOP POSITION` |
 | Windows | `vd window list [--desktop D]` · `show HANDLE` · `move HANDLE DESKTOP` |
 | Tabs | `vd tab list [SELECTOR] [--app edge\|firefox\|terminal] [--desktop D] [--group-by domain\|desktop\|window\|app\|group]` |
@@ -142,10 +182,12 @@ Everything the skill needs, so there's no need to check `--help`. DESKTOP is a n
 
 | Symptom | Cause and what to do |
 |---|---|
-| Tab shows desktop `?` | Two browser windows have identically titled active tabs, so `vd` won't guess. Address the tabs by id; use `--new-window` if needed. |
+| Tab shows desktop `?` | Two browser windows have identically titled active tabs, so `vd` won't guess. Address the tabs by id; give them `window: own` if needed. |
 | `partial (other tabs hidden)` | Terminal window on another desktop, listed as `terminal:0x…:active`. Moving that tab moves the whole window, hidden tabs included. Say so in the proposal. |
 | `'edge:5' names 2 tabs` | Two instances of one browser (Edge and Edge Beta, or two user-data folders) share tab ids. Select those tabs by `title:` or `url:` instead. |
 | A single Terminal tab can't move | Terminal can't detach a tab from outside. Only whole windows move. Suggest the user drag the tab out first. |
-| `vd tab move … ` says "matches N tabs" | A pattern selector like `domain:github.com` matched several. Use an id list, or add `--all` on purpose. |
+| `vd tab move … ` says "matches N tabs" | A pattern selector like `domain:github.com` matched several. Use an id list, or add `--all` on purpose. In a layout file a pattern always means every match. |
+| `vd layout plan` says "matched by rules of two desktops" | Two desktops' rules both match the item named in the error (with both lines). Make one rule more specific (an id or handle), then plan again. |
+| A plan note says a rule "matches no window/tab" | The item closed or changed since the snapshot. Take a fresh snapshot if several do. |
 | Browser tabs missing entirely | That browser has no extension connected. Move its windows whole; mention `vd setup`. |
 | Pinned window | Shown on all desktops. `vd` skips it. Leave it. |

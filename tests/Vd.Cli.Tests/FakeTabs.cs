@@ -32,7 +32,7 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     private int _nextWindowId = 900;
     private nint _nextHandle = 0x9000;
 
-    public List<string> Calls { get; } = [];
+    public CallLog Calls { get; } = new(browser, shell.Calls.Timeline);
 
     /// <summary>Runs after each move, e.g. to have the user open another window at the same moment.</summary>
     public Action? AfterMove { get; set; }
@@ -61,9 +61,11 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     public BrowserMoveResult Move(IReadOnlyList<int> tabIds, int? windowId)
     {
         Calls.Add($"move {string.Join(",", tabIds)} -> {windowId?.ToString() ?? "new"}");
+        var target = windowId is { } id
+            ? _windows.SingleOrDefault(w => w.Id == id) ?? throw CliException.Browser($"No browser window with id {id}.")
+            : null;
         var moved = tabIds.Select(Detach).ToList();
 
-        var target = windowId is { } id ? _windows.Single(w => w.Id == id) : null;
         if (target is null)
         {
             target = new FakeBrowserWindow(_nextWindowId++, _nextHandle++, []);
@@ -128,7 +130,7 @@ internal sealed class FakeTerminalTabs : ITerminalTabs
 {
     public Dictionary<nint, List<TerminalTab>> Tabs { get; } = [];
 
-    public List<string> Calls { get; } = [];
+    public CallLog Calls { get; } = new("terminal");
 
     public Dictionary<(nint Window, int Index), string> Text { get; } = [];
 
@@ -138,7 +140,13 @@ internal sealed class FakeTerminalTabs : ITerminalTabs
 
     public string ReadText(nint window, int index) => Text.GetValueOrDefault((window, index)) ?? string.Empty;
 
-    public void Rename(nint window, int index, string? title) => Calls.Add($"rename 0x{(long)window:X} {index} {title ?? "(clear)"}");
+    /// <summary>Renames like Terminal does; clearing gives the tab back the shell's title.</summary>
+    public void Rename(nint window, int index, string? title)
+    {
+        Calls.Add($"rename 0x{(long)window:X} {index} {title ?? "(clear)"}");
+        if (Tabs.TryGetValue(window, out var tabs) && index < tabs.Count)
+            tabs[index] = tabs[index] with { Title = title ?? "PowerShell" };
+    }
 }
 
 /// <summary>

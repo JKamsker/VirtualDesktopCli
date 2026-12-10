@@ -29,14 +29,14 @@ dotnet tool install -g VirtualDesktopCli --add-source artifacts
 
 ## Releasing
 
-CI (`.github/workflows/ci.yml`) builds, tests and packs every push and pull request. To publish, push a version tag:
+`.github/workflows/build.yml` builds, tests and packs every push and pull request. To publish, push a version tag:
 
 ```powershell
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` then tests, packs with the tag's version, pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) (no stored API key), and creates a GitHub release with the `.nupkg` attached. One-time setup: a Trusted Publishing policy on nuget.org for this repo and `release.yml`, plus a `NUGET_USER` repository secret holding the nuget.org username.
+The same workflow then packs with the tag's version, pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) (no stored API key), and creates a GitHub release with the `.nupkg` attached. This relies on a nuget.org Trusted Publishing policy for this repo, workflow `build.yml` and environment `production`, plus a `NUGET_USER` secret holding the nuget.org username. Renaming the workflow file or the environment breaks publishing.
 
 ## Command tree
 

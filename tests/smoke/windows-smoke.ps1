@@ -49,6 +49,7 @@ function Desktops { (Vd @('desktop', 'list')).data }
 function Window([string] $handle) { (Vd @('window', 'list')).data | Where-Object handle -EQ $handle }
 
 $form = $null
+$id = $null   # the smoke desktop, once created; `finally` removes it if a failure left it behind
 try {
     Step 'Preflight: interactive session with explorer'
     Write-Host "OS: $([Environment]::OSVersion.VersionString), arch: $env:PROCESSOR_ARCHITECTURE"
@@ -73,6 +74,7 @@ try {
     Step 'desktop create'
     if ($caps.desktopNames) {
         $created = (Vd @('desktop', 'create', '--name', $marker)).data
+        $id = "$($created.id)"
         Assert ($created.name -eq $marker) "created desktop is named $marker"
     } else {
         $unsupported = Vd @('desktop', 'create', '--name', $marker) -Expect 6
@@ -112,7 +114,7 @@ try {
 
     Step 'desktop switch and back'
     $null = Vd @('desktop', 'switch', $id)
-    Assert ((@(Desktops) | Where-Object isCurrent).id -eq $id) 'switched to the new desktop (animated)'
+    Assert ((@(Desktops) | Where-Object isCurrent).id -eq $id) "switched to the new desktop$(if ($caps.animatedSwitch) { ' (animated)' })"
     $null = Vd @('desktop', 'switch', "$($origin.id)", '--no-animation')
     Assert ((@(Desktops) | Where-Object isCurrent).id -eq "$($origin.id)") 'switched back (no animation)'
 
@@ -165,5 +167,17 @@ catch {
 }
 finally {
     if ($form -and -not $form.HasExited) { Stop-Process -Id $form.Id -Force -ErrorAction SilentlyContinue }
+    # A failure may have left the smoke desktop behind. Remove it, but only the one this script created.
+    if ($id) {
+        try {
+            $left = (& $Vd desktop list --json 2> $null | Out-String | ConvertFrom-Json).data | Where-Object id -EQ $id
+            if ($left) {
+                Write-Host "Removing the smoke desktop $id that the failure left behind."
+                & $Vd desktop remove $id --yes
+            }
+        } catch {
+            Write-Host "Could not remove the smoke desktop $($id): $_" -ForegroundColor Yellow
+        }
+    }
     Remove-Item $stderrFile -ErrorAction SilentlyContinue
 }

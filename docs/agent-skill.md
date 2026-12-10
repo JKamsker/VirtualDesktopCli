@@ -10,7 +10,7 @@
 
 ## Install
 
-1. Install a `vd` that has `vd layout` (see the [README](../README.md#install)). Until the next stable release, that's a prerelease build: `dotnet tool install -g VirtualDesktopCli --prerelease`. The skill checks this first.
+1. Install a `vd` that has `vd layout` (see the [README](../README.md#install)). Until 0.2.0 stable ships, that's a prerelease build: `dotnet tool install -g VirtualDesktopCli --prerelease`, or `dotnet tool update -g VirtualDesktopCli --prerelease` if you have an older `vd`. The skill checks this first.
 2. Optional: run `vd setup` so the skill can split browser tabs, not just move whole browser windows.
 3. Install the skill from the [JKamsker/Skills](https://github.com/JKamsker/Skills) marketplace. In Claude Code:
 
@@ -41,6 +41,7 @@ The skill follows these rules (they are spelled out in [SKILL.md](../skills/orga
 - **It never deletes.** It never closes tabs or removes desktops unless you explicitly ask. Duplicates are pointed out, not closed.
 - **It leaves its own terminal alone**, so the conversation doesn't vanish to another desktop. Pinned windows stay where they are.
 - **It doesn't switch desktops on its own.**
+- **It stays inside what your Windows can do.** It reads `vd doctor --json` first. Without desktop names (Windows 10 before 2004) it only places things onto the desktops you have; without reordering it never asks for a new order.
 - Layout files go in a scratch folder, never in your project.
 
 ## Evals

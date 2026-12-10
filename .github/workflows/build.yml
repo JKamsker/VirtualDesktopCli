@@ -4,6 +4,7 @@ name: Build
 #   - a push to main publishes a prerelease <base>-ci.<run number> to nuget.org (not when it only
 #     touched docs), so `dotnet tool update -g VirtualDesktopCli --prerelease` gets the latest build;
 #   - a v* tag publishes that version to nuget.org and creates a GitHub release.
+# Both publish only after the live smoke test (job `smoke`) passed on a real Windows desktop.
 # The file name and the `production` environment are part of the nuget.org Trusted Publishing
 # policy, so renaming either one breaks publishing.
 
@@ -30,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # all tags (for the version) and history (for the docs-only check)
+          fetch-depth: 0   # all tags and history (for the version: `git tag --merged HEAD`; and the docs-only check)
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -62,7 +63,9 @@ jobs:
                 $global:LASTEXITCODE = 0
               } else {
                 $docs = '^(docs/|skills/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE)|LICENSE$)|\.md$'
-                $code = @($files | Where-Object { $_ -notmatch $docs })
+                # README.md and THIRD-PARTY-NOTICES.md are packed into the package, so they count as code.
+                $packed = '^(README|THIRD-PARTY-NOTICES)\.md$'
+                $code = @($files | Where-Object { $_ -match $packed -or $_ -notmatch $docs })
                 if ($code.Count -eq 0) {
                   $publish = 'false'
                   Write-Host "::notice::Only documentation changed; building and testing without publishing."
@@ -83,10 +86,12 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # v1.2.3 tag -> 1.2.3. Push to main -> <base>-ci.<run number>, where base is the larger of
-          # the csproj <Version> and the patch after the latest stable tag (v1.2.3 -> 1.2.4). Pull
-          # requests keep the csproj version. Only plain versions are accepted, because the value ends
-          # up in command lines and file names.
+          # v1.2.3 tag -> 1.2.3. Push to main -> <base>-ci.<run number>, where base is the largest of
+          # the csproj <Version>, the patch after the latest stable tag (v1.2.3 -> 1.2.4) and the core of
+          # the latest prerelease tag (v1.3.0-beta.1 -> 1.3.0, so 1.3.0-ci.N sorts above that beta).
+          # Only tags merged into HEAD count, so a tag on another branch never moves main's version.
+          # Pull requests keep the csproj version. Only plain versions are accepted, because the value
+          # ends up in command lines and file names.
           $version = ''
           if ($env:REF_TYPE -eq 'tag') {
             $version = $env:REF_NAME.TrimStart('v')
@@ -95,14 +100,23 @@ jobs:
               Where-Object { $_ } | Select-Object -First 1
             if ($csproj -notmatch '^\d+\.\d+\.\d+$') { throw "csproj <Version> '$csproj' is not like 1.2.3." }
             $base = [version]$csproj
-            $stable = git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
-              ForEach-Object { [version]$_.Substring(1) } | Sort-Object -Descending | Select-Object -First 1
+            $tags = @(git tag --list 'v*' --merged HEAD)
+            if ($LASTEXITCODE -ne 0) { throw 'git tag --merged HEAD failed; the version needs the tags.' }
+            $stable = $null; $preCore = $null
+            foreach ($tag in $tags) {
+              if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') { continue }
+              $core = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+              if ($Matches[4]) { if (-not $preCore -or $core -gt $preCore) { $preCore = $core } }
+              elseif (-not $stable -or $core -gt $stable) { $stable = $core }
+            }
             if ($stable) {
               $next = [version]::new($stable.Major, $stable.Minor, $stable.Build + 1)
               if ($next -gt $base) { $base = $next }
             }
+            if ($preCore -and $preCore -gt $base) { $base = $preCore }
             $version = "$base-ci.$([int]$env:RUN_NUMBER)"
-            Write-Host "csproj $csproj, latest stable tag $(if ($stable) { "v$stable" } else { 'none' }) -> $version"
+            Write-Host ("csproj $csproj, latest stable tag $(if ($stable) { "v$stable" } else { 'none' }), " +
+              "latest prerelease tag core $(if ($preCore) { "$preCore" } else { 'none' }) -> $version")
           }
           if ($version) {
             if (-not ($version -match '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')) {
@@ -184,7 +198,7 @@ jobs:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          npx --yes web-ext@8 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed `
+          npx --yes web-ext@8.10.0 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed `
             --api-key $env:AMO_JWT_ISSUER --api-secret $env:AMO_JWT_SECRET
           # Inside the extension folder it ships with vd (nupkg and zips); next to them it is a release asset.
           $xpi = Get-ChildItem signed/*.xpi | Select-Object -First 1
@@ -213,17 +227,41 @@ jobs:
           name: packages
           path: artifacts/*
 
+  # Live smoke test on a real Windows desktop (Windows Server 2025, variant I), with the same script as
+  # windows-smoke.yml. Publishing waits for it, so nothing reaches nuget.org that fails on a real shell.
+  # Pull requests skip it here, because windows-smoke.yml runs it for them on every hosted image. Tags
+  # have no other smoke run, so every push runs it.
+  smoke:
+    if: github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: Live smoke test
+        shell: pwsh
+        run: ./tests/smoke/windows-smoke.ps1 -Vd ./src/Vd.Cli/bin/Release/net10.0/vd.exe -ExpectVariant I
+
   # Pushes to nuget.org: v* tags, and pushes to main that changed more than docs. Only push events
   # of this repository get here, so pull requests (and forks) never see the secrets or the OIDC token.
   publish:
-    needs: build
+    needs: [build, smoke]
     if: >-
       github.repository == 'JKamsker/VirtualDesktopCli' && github.event_name == 'push' &&
       needs.build.outputs.publish == 'true' &&
       (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     environment: production
-    # One publish per ref at a time; a running publish is never cancelled.
+    # One publish per ref at a time; a running publish is never cancelled. GitHub keeps at most one
+    # more waiting in the group: a newer run's publish cancels the one already waiting and takes its
+    # place, so when pushes to main pile up, only the newest waiting run publishes.
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
@@ -242,7 +280,7 @@ jobs:
 
       - name: NuGet login
         id: nuget
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ secrets.NUGET_USER }}
 

@@ -10,6 +10,9 @@ namespace Vd.Cli.Setup;
 
 public sealed class SetupSettings : MutatingSettings
 {
+    /// <summary>Setup registers native hosts and extensions; it never changes desktops or windows.</summary>
+    public override bool ChangesShell => false;
+
     [CommandArgument(0, "[BROWSER]")]
     [Description("Browsers to connect: " + BrowserSetup.Syntax + ". Default: every installed one")]
     public string[] Browsers { get; set; } = [];

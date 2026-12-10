@@ -64,6 +64,7 @@ public static class Program
         config.SetApplicationName("vd");
         config.UseAssemblyInformationalVersion();
         config.SetInterceptor(new RuntimeInterceptor(runtime));
+        config.Settings.Registrar.Register<ICommandInterceptor, UnknownBuildGuard>();
         config.Settings.CancellationExitCode = ExitCodes.Cancelled;
 
         // A mistyped flag must fail, not be ignored: 'desktop switch 2 --dryrun' would really switch.

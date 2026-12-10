@@ -77,4 +77,39 @@ public sealed class RobustnessTests : IDisposable
         Assert.False(PipeTabBridge.IsBlockedByElevation(refused, elevated: false));
         Assert.False(PipeTabBridge.IsBlockedByElevation(CliException.Browser("timeout", null, new TimeoutException()), elevated: true));
     }
+
+    [Fact]
+    public void Window_hints_tolerate_null_entries()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_hintsFile)!);
+        File.WriteAllText(_hintsFile, """{"edge":null,"chrome":{"3":null,"4":{"Handle":4660,"Seen":1}}}""");
+
+        var hints = new FileWindowHints(_hintsFile);
+        Assert.Empty(hints.Get("edge"));
+        Assert.Equal((nint)4660, hints.Get("chrome")[4]);
+
+        hints.Remember("edge", new Dictionary<int, nint> { [1] = 0x5001 });
+        var reloaded = new FileWindowHints(_hintsFile);
+        Assert.Equal((nint)0x5001, reloaded.Get("edge")[1]);
+        Assert.Equal((nint)4660, reloaded.Get("chrome")[4]);
+    }
+
+    [Fact]
+    public void A_hints_file_that_could_not_be_read_is_not_overwritten()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_hintsFile)!);
+        new FileWindowHints(_hintsFile).Remember("chrome", new Dictionary<int, nint> { [4] = 0x4004 });
+        var before = File.ReadAllText(_hintsFile);
+
+        var hints = new FileWindowHints(_hintsFile);
+        using (new FileStream(_hintsFile, FileMode.Open, FileAccess.Read, FileShare.None)) // another vd holds it
+        {
+            Assert.Empty(hints.Get("edge"));
+        }
+
+        hints.Remember("edge", new Dictionary<int, nint> { [1] = 0x5001 });
+
+        Assert.Equal(before, File.ReadAllText(_hintsFile)); // Chrome's pairs survive
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_hintsFile)!, Path.GetFileName(_hintsFile) + ".*.tmp"));
+    }
 }

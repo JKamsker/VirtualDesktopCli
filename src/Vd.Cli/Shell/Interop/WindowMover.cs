@@ -13,9 +13,12 @@ internal static class WindowMover
     {
         NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
 
-        // Our own windows can use the public, documented API.
-        if (processId == Environment.ProcessId && TryMoveOwnWindow(shell, hwnd, desktopId))
+        // Our own windows can use the public, documented API. Where vd's view declaration is unverified, every window
+        // tries it first; Windows lets it move only some windows of other processes.
+        if ((processId == Environment.ProcessId || !shell.Capabilities.WindowViews) && TryMoveOwnWindow(shell, hwnd, desktopId))
             return;
+
+        // From here vd only hands explorer its own view object for the internal manager; it never calls the view itself.
 
         var view = shell.TryGetView(hwnd);
         if (view is not null && shell.Desktops.CanViewMoveDesktops(view))
@@ -45,7 +48,7 @@ internal static class WindowMover
             shell.PublicManager.MoveWindowToDesktop(hwnd, ref id);
             return true;
         }
-        catch (COMException)
+        catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or ArgumentException)
         {
             return false;
         }

@@ -68,7 +68,9 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
     public IReadOnlyList<WindowInfo> GetWindows()
     {
         var desktops = GetDesktops();
-        return Call(() => WindowCatalog.Enumerate(Services, desktops));
+        return Call(() => Capabilities.WindowViews
+            ? WindowCatalog.Enumerate(Services, desktops)
+            : WindowCatalog.EnumeratePublic(Services, desktops));
     }
 
     public WindowInfo? DescribeWindow(nint handle)
@@ -77,6 +79,9 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
             return null;
 
         var byId = GetDesktops().ToDictionary(d => d.Id);
+        if (!Capabilities.WindowViews)
+            return Call(() => WindowCatalog.DescribePublic(Services, handle, byId));
+
         return Call(() => Services.TryGetView(handle) is { } view
             ? WindowCatalog.Describe(Services, view, handle, byId)
             : null);
@@ -89,6 +94,7 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
 
     public void SetWindowPinned(nint handle, bool pinned) => Call(() =>
     {
+        Capabilities.Require(ShellFeature.PinWindows);
         var view = RequireView(handle);
         if (Services.Pinned.IsViewPinned(view) == pinned)
             return;
@@ -100,6 +106,7 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
 
     public void SetAppPinned(nint handle, bool pinned) => Call(() =>
     {
+        Capabilities.Require(ShellFeature.PinWindows);
         var appId = RequireView(handle).GetAppUserModelId();
         if (Services.Pinned.IsAppIdPinned(appId) == pinned)
             return;

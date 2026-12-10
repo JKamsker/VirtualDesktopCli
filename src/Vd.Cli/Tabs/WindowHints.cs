@@ -24,6 +24,9 @@ internal sealed class FileWindowHints(string? path = null) : IWindowHints
 
     private Dictionary<string, Dictionary<int, Hint>>? _cache;
 
+    /// <summary>The file exists but could not be read (another vd is writing it): writing now would drop the other browsers' hints.</summary>
+    private bool _readFailed;
+
     /// <param name="Seen">When the pair was last confirmed, as a counter per browser: higher is more recent.</param>
     public sealed record Hint(long Handle, long Seen);
 
@@ -47,14 +50,28 @@ internal sealed class FileWindowHints(string? path = null) : IWindowHints
         foreach (var stale in known.OrderByDescending(k => k.Value.Seen).ThenByDescending(k => k.Key).Skip(Capacity).Select(k => k.Key).ToList())
             known.Remove(stale);
 
+        if (_readFailed)
+            return;
+
+        var temp = $"{_path}.{Environment.ProcessId}.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(_path, JsonSerializer.Serialize(all));
+
+            // Written whole and swapped in, so a reader never sees half a file.
+            File.WriteAllText(temp, JsonSerializer.Serialize(all));
+            File.Move(temp, _path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Another vd is writing; hints are best effort.
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -65,14 +82,25 @@ internal sealed class FileWindowHints(string? path = null) : IWindowHints
 
         try
         {
-            // A file from an older vd (bare handles) fails to parse and is simply started over.
-            if (File.Exists(_path))
-                return _cache = JsonSerializer.Deserialize<Dictionary<string, Dictionary<int, Hint>>>(File.ReadAllText(_path)) ?? [];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-        }
+            if (!File.Exists(_path))
+                return _cache = [];
 
-        return _cache = [];
+            // A file from an older vd (bare handles), or a damaged one, fails to parse and is simply started over.
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, Dictionary<int, Hint>?>>(File.ReadAllText(_path)) ?? [];
+
+            // {"edge": null} or a null pair is nothing to remember, not a reason to fail.
+            return _cache = loaded
+                .Where(b => b.Value is not null)
+                .ToDictionary(b => b.Key, b => b.Value!.Where(h => h.Value is not null).ToDictionary(h => h.Key, h => h.Value));
+        }
+        catch (JsonException)
+        {
+            return _cache = [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _readFailed = true;
+            return _cache = [];
+        }
     }
 }

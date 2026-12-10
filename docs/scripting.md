@@ -19,6 +19,8 @@ All flags come **after** the command (`vd desktop list --json`). An unknown flag
 
 `--json` combined with `--output human` is a usage error, and so is an invalid `VD_OUTPUT` (exit 2). `NO_COLOR` turns off colors, like `--no-color`.
 
+`VD_ALLOW_UNKNOWN_BUILD=1` lets commands that change desktops or move windows (including `tab move`, `tab focus` and `layout apply`/`rollback`) run on a Windows build newer than the newest one `vd` was checked against. Without it they refuse with `unsupported` (exit 6); read-only commands work either way. See [windows-versions.md](windows-versions.md#supported-versions).
+
 **There is no config file.** Everything `vd` needs is read live from the shell. What `vd` keeps lives under `%LOCALAPPDATA%\vd`:
 
 - `layouts\journal\`: the layout journal (see [layouts.md](layouts.md#journal-and-rollback)),
@@ -66,9 +68,9 @@ For layouts, the safe pattern for scripts and agents is: run `vd layout plan FIL
 |---|---|---|
 | 0 | Success | |
 | 1 | Shell call failed or unexpected error (a diagnostic log is written), the browser extension failed or did not answer, or the layout journal could not be written | `shell_error`, `internal`, `browser_error`, `journal_error` |
-| 2 | Usage error, ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
+| 2 | Usage error (including an empty selector like `title:`), ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
 | 5 | Desktop, window or file not found | `not_found` |
-| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported, `vd doctor` found vd cannot work here, a layout plan differs from `--expect`, another `layout apply`/`rollback` is running | `conflict`, `unsupported` |
+| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported (or newer than `vd` knows, for changing commands), `vd doctor` found vd cannot work here, a layout plan differs from `--expect`, another `layout apply`/`rollback` is running | `conflict`, `unsupported` |
 | 10 | Cancelled (declined the prompt, Ctrl+C) | `cancelled` |
 
 ## Errors and diagnostics

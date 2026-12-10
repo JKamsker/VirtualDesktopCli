@@ -1,6 +1,6 @@
 # Layouts
 
-A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save` and `history` commands. For the basics, see the [README](../README.md). The layout commands need `vd` 0.2.0 or newer.
+A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save` and `history` commands. For the basics, see the [README](../README.md). The layout commands need a `0.2.0-ci.*` prerelease build (`dotnet tool update -g VirtualDesktopCli --prerelease`) or 0.2.0 stable.
 
 The quickest way to get a valid file is to save what you have now and edit it:
 
@@ -24,7 +24,7 @@ desktops:                       # listed order = target order (only enforced wit
     from: 4                     # claim existing desktop 4 (number, name or id) and rename it
     windows:
       - proc:rider64
-      - title:orion-billing
+      - proc:explorer&title:orion-billing   # Explorer windows whose title contains this
     tabs:
       - match: url:github.com/northwind/orion-billing
         window: own             # these tabs get a browser window of their own
@@ -47,6 +47,7 @@ vd layout apply work.vd.yaml --dry-run   # the same plan, as apply reports it
 vd layout apply work.vd.yaml             # shows the plan, then asks "Apply N changes?"
 vd layout apply work.vd.yaml --expect 3f9a1c07b2 --yes   # scripts and agents: only the plan that was reviewed
 vd layout rollback                       # undo the latest apply (shows the steps, asks; --yes, --dry-run, --force)
+vd layout rollback 20261210-101500 --abandon   # give up on the steps that can't be undone; changes nothing
 vd layout history                        # past applies: id, time, file, changes, failed, rolled back
 vd layout save today.vd.yaml             # the current state as a layout file (--force to overwrite)
 ```
@@ -80,7 +81,7 @@ Only one `apply` or `rollback` runs at a time. A second one fails right away (ex
 - Pinned windows are skipped with a note. Tabs of browsers without the extension can't match; the plan says so.
 - Terminal tabs are renamed only in windows on the current desktop. The others (also numbered ids like `terminal:0x1A2B:2` of a window elsewhere) become notes. Two `terminal:` entries that name the same tab with different titles are an error.
 - A layout never removes a desktop. Use `vd desktop remove` for that.
-- Mistakes in the file (unknown keys, wrong types, bad selectors, YAML syntax) are usage errors (exit 2) that give the line.
+- Mistakes in the file (unknown keys, wrong types, bad selectors, YAML syntax) are usage errors (exit 2) that give the line. That includes empty selectors like `title:` or `domain:`, which would otherwise match everything.
 
 ## Apply
 
@@ -114,6 +115,8 @@ Every undo checks the live state first, so rolling back a journal again only und
 - **Only what the apply moved, and only where it put it.** A window must still belong to the same process (handles are reused once a window closes). A tab must still show the same page, unless the browser has not restarted since (its tab ids start over). Something you moved on since the apply stays (`data.skipped`); `--force` takes it back anyway.
 - **After a restart** of Windows, `rollback` warns that the journal predates it, and only undoes what it can still identify.
 - **Not yet is not never.** A step that can't be undone right now is reported as *not yet* (`data.blocked`). Examples: the browser's extension is not connected, a Terminal window is on another desktop, a created desktop still has windows. The journal then counts as partly rolled back (`vd layout history` says so), and a plain `vd layout rollback` keeps picking it, never an older apply, until it is done. Only things that are gone for good count as done.
+- **A retry picks up where it stopped.** The journal records each step as soon as it is undone, so running `rollback` again skips those steps, even after an interrupted run.
+- **Giving up.** If a blocked step will never work (say, you uninstalled the browser), `vd layout rollback <ID> --abandon` marks the remaining steps as abandoned. That journal then stops being first in line, so a plain `vd layout rollback` moves on to the apply before it. `--abandon` changes nothing on your desktops, previews with `--dry-run`, and can't be combined with `--force`. `vd layout history` then shows the journal as abandoned.
 
 In a terminal, `rollback` lists what it would undo before it asks.
 
@@ -122,13 +125,14 @@ In a terminal, `rollback` lists what it would undo before it asks.
 `vd layout save FILE` writes the current state as a layout file: YAML, or JSON when the name ends in `.json`. It writes one entry per desktop, and only rules that last.
 
 - Desktops are saved by name. Unnamed ones, and ones whose name another desktop shares, are also saved by id (`from: <GUID>`).
-- Windows become `proc:NAME` when all of an app's windows share a desktop. Otherwise they become `title:`, with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped.
+- Windows become `proc:NAME` when all of an app's windows share a desktop. Otherwise they become a title rule scoped to the app, like `proc:explorer&title:Cloud`, with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped. Because of the `proc:` part, a saved Explorer folder title can't catch a browser or Terminal window whose tab title has the same word.
 - Browser tabs become `url=<exact URL>`, or `url:` without the query string when that still matches only that tab. New-tab pages are left out, and their windows get no window rule.
-- Handles and tab ids are never written. A window or tab with nothing lasting to go by is left out, listed in the file's header and in the output (`data.unsaved`). That includes Terminal windows and unconnected browser windows, which are titled after their selected tab.
+- Handles and tab ids are never written. A window or tab with nothing lasting to go by is left out and listed in the file's header and in a note of the output. `data.unsaved` in the JSON output is how many were left out (a number, not a list). That includes Terminal windows and unconnected browser windows, which are titled after their selected tab.
 - Pinned windows and Terminal titles are not saved.
+- `options.order: true` is written only when this Windows can reorder desktops (see [windows-versions.md](windows-versions.md#what-works-where)), so a saved file applies on the machine that saved it.
 - Before writing, `save` reads the file back and checks that planning it right away changes nothing. It never writes a file it can't read.
 - It refuses to overwrite an existing file unless you pass `--force`.
 
 ## History
 
-`vd layout history` lists past applies: id, time, file, number of changes, failed changes, and whether (and how far) each was rolled back. Pass an id from this list to `vd layout rollback`.
+`vd layout history` lists past applies: id, time, file, number of changes, failed changes, and whether (and how far) each was rolled back or abandoned. Pass an id from this list to `vd layout rollback`.

@@ -11,17 +11,26 @@ public enum WindowQueryKind
     ProcessId,
     ProcessName,
     Title,
+
+    /// <summary><c>proc:NAME&amp;title:TEXT</c>: windows of one app whose title contains the text.</summary>
+    ProcessTitle,
 }
 
-public sealed record WindowQuery(WindowQueryKind Kind, string Value, nint Handle = 0, int ProcessId = 0);
+/// <param name="Value">The title text, process name, pid or handle text.</param>
+/// <param name="Process">The process name of a <see cref="WindowQueryKind.ProcessTitle"/> query.</param>
+public sealed record WindowQuery(WindowQueryKind Kind, string Value, nint Handle = 0, int ProcessId = 0, string? Process = null);
 
 /// <summary>
 /// Resolves a WINDOW argument:
-/// <c>active</c> | handle (<c>0x1A2B</c> or decimal) | <c>pid:1234</c> | <c>proc:NAME</c> | <c>title:TEXT</c> | TEXT (title contains).
+/// <c>active</c> | handle (<c>0x1A2B</c> or decimal) | <c>pid:1234</c> | <c>proc:NAME</c> | <c>title:TEXT</c> |
+/// <c>proc:NAME&amp;title:TEXT</c> (both) | TEXT (title contains).
 /// </summary>
 public static class WindowSelector
 {
-    public const string Syntax = "active, a handle (0x1A2B), pid:ID, proc:NAME, title:TEXT, or text contained in the title";
+    public const string Syntax = "active, a handle (0x1A2B), pid:ID, proc:NAME, title:TEXT, proc:NAME&title:TEXT, or text contained in the title";
+
+    /// <summary>Joins a process and a title selector: <c>proc:explorer&amp;title:Cloud</c>.</summary>
+    public const string AndTitle = "&title:";
 
     public static WindowQuery Parse(string token)
     {
@@ -47,10 +56,19 @@ public static class WindowSelector
         }
 
         if (TryPrefix(token, "proc:", out var process) || TryPrefix(token, "process:", out process))
-            return new WindowQuery(WindowQueryKind.ProcessName, StripExe(process));
+        {
+            // Process names never contain '&', so the first "&title:" starts the title, which may contain anything.
+            var and = process.IndexOf(AndTitle, StringComparison.OrdinalIgnoreCase);
+            if (and < 0)
+                return new WindowQuery(WindowQueryKind.ProcessName, StripExe(NotEmpty(process, token)));
+
+            var name = StripExe(NotEmpty(process[..and].Trim(), token));
+            var text = NotEmpty(process[(and + AndTitle.Length)..].Trim(), token);
+            return new WindowQuery(WindowQueryKind.ProcessTitle, text, Process: name);
+        }
 
         if (TryPrefix(token, "title:", out var title))
-            return new WindowQuery(WindowQueryKind.Title, title);
+            return new WindowQuery(WindowQueryKind.Title, NotEmpty(title, token));
 
         return new WindowQuery(WindowQueryKind.Title, token);
     }
@@ -65,6 +83,9 @@ public static class WindowSelector
             WindowQueryKind.ProcessId => shell.GetWindows().Where(w => w.ProcessId == query.ProcessId).ToList(),
             WindowQueryKind.ProcessName => shell.GetWindows()
                 .Where(w => w.ProcessName.Equals(query.Value, StringComparison.OrdinalIgnoreCase)).ToList(),
+            WindowQueryKind.ProcessTitle => shell.GetWindows()
+                .Where(w => w.ProcessName.Equals(query.Process, StringComparison.OrdinalIgnoreCase)
+                    && w.Title.Contains(query.Value, StringComparison.OrdinalIgnoreCase)).ToList(),
             _ => shell.GetWindows()
                 .Where(w => w.Title.Contains(query.Value, StringComparison.OrdinalIgnoreCase)).ToList(),
         };
@@ -101,6 +122,12 @@ public static class WindowSelector
         rest = string.Empty;
         return false;
     }
+
+    /// <summary>"title:" alone would match every window; a selector that empty is a mistake, not a wildcard.</summary>
+    private static string NotEmpty(string value, string token) =>
+        value.Length > 0
+            ? value
+            : throw CliException.Usage($"'{token}' has nothing after the prefix, so it would match every window.", $"Use {Syntax}.");
 
     private static string StripExe(string name) =>
         name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;

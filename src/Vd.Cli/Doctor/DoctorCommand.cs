@@ -38,17 +38,11 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
         var expected = ShellCompatibility.CurrentVariant;
         var checks = new List<Check>
         {
+            // The prediction from the build number; the "Shell interface" row says what vd actually connected to.
             new("Windows build", expected is not null, expected is null
                 ? $"{build}.{ubr}: {ShellVariants.UnsupportedReason(build) ?? "not supported"}"
-                : $"{build}.{ubr}, {expected.Releases} (needs {ShellCompatibility.MinimumBuild}+)"),
+                : $"{build}.{ubr}, expected {expected.Releases}, variant {expected.Id} (needs {ShellCompatibility.MinimumBuild}+)"),
         };
-
-        if (expected is not null && ShellCompatibility.IsNewerThanKnown)
-        {
-            checks.Add(new("Newer build", true,
-                $"build {build} is newer than {ShellVariants.NewestKnownBuild}, the newest build vd was checked against; vd uses variant {expected.Id}",
-                Informational: true, Warning: true));
-        }
 
         ShellCapabilities? capabilities = null;
         IReadOnlyList<WindowInfo>? windows = null;
@@ -57,8 +51,29 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
             checks.Add(Probe("Shell interface", () =>
             {
                 capabilities = shell.Capabilities;
-                return $"variant {capabilities.Variant}, {capabilities.Platform}" + (capabilities.Note is { } note ? $". {note}" : string.Empty);
+                return $"variant {capabilities.Variant} connected"
+                    + (capabilities.Variant != expected.Id ? $" (not {expected.Id})" : string.Empty)
+                    + $"; features: {DiagnosticLog.DescribeFeatures(capabilities)}"
+                    + (capabilities.Note is { } note ? $". {note}" : string.Empty);
             }));
+
+            if (capabilities is { UnknownBuild: true } || (capabilities is null && ShellCompatibility.IsNewerThanKnown))
+            {
+                var allowed = ShellCapabilities.UnknownBuildAllowed();
+                checks.Add(new("Newer build", true,
+                    $"build {build} is newer than {ShellVariants.NewestKnownBuild}, the newest build vd was checked against; vd reads with variant {expected.Id}, "
+                    + (allowed
+                        ? $"and changes things because {ShellVariants.AllowUnknownBuildVariable}=1 is set"
+                        : $"but changes nothing until you set {ShellVariants.AllowUnknownBuildVariable}=1"),
+                    Informational: true, Warning: true));
+            }
+
+            if (capabilities is { WindowViews: false })
+            {
+                checks.Add(new("Window views", true, "unverified on this build, using the public API (no pinning)",
+                    Informational: true, Warning: true));
+            }
+
             checks.Add(Probe("Desktop API", () => $"{shell.GetDesktops().Count} desktops"));
             checks.Add(Probe("Window API", () => $"{(windows = shell.GetWindows()).Count} switchable windows"));
         }

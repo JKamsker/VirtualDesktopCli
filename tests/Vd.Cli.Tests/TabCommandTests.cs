@@ -497,4 +497,40 @@ public class TabCommandTests
         Assert.Equal(ExitCodes.Usage, cli.Run("tab", "list", "--app", "netscape").ExitCode);
         Assert.Equal(ExitCodes.Usage, cli.Run("tab", "list", "--group-by", "colour").ExitCode);
     }
+
+    [Theory]
+    [InlineData("title:")]
+    [InlineData("url:")]
+    [InlineData("domain:")]
+    public void An_empty_selector_never_closes_every_tab(string token)
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "close", token, "--all", "--yes");
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        Assert.Contains("nothing after the prefix", result.Stderr);
+        Assert.Empty(edge.Calls);
+    }
+
+    [Fact]
+    public void A_remembered_window_of_edge_beta_is_never_given_to_edge_stable()
+    {
+        var cli = new CliHarness();
+        var stable = cli.Bridge.AddBrowser("edge");
+        stable.BrowserProcessId = 100;
+        stable.AddWindow(1, 0x5001, 1, (11, "Inbox", "https://mail.example/stable"));
+        var beta = cli.Bridge.AddBrowser("edge"); // Edge Beta: also msedge, also "edge", its own window ids
+        beta.BrowserProcessId = 200;
+        beta.AddWindow(1, 0x7001, 2, (11, "Inbox", "https://mail.example/beta"));
+
+        // A pair a run against Beta remembered: Beta's window 1 is 0x7001. Same title, same bounds.
+        cli.Hints.Remember("edge", new Dictionary<int, nint> { [1] = 0x7001 });
+
+        var tabs = cli.Run("tab", "list", "--app", "edge", "--json").Json().GetProperty("data").EnumerateArray().ToList();
+
+        var windowOf = tabs.ToDictionary(t => t.GetProperty("url").GetString()!, t => t.GetProperty("window").GetString());
+        Assert.Equal("0x5001", windowOf["https://mail.example/stable"]);
+        Assert.Equal("0x7001", windowOf["https://mail.example/beta"]);
+    }
 }

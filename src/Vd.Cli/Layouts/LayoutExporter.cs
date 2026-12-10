@@ -15,8 +15,8 @@ namespace Vd.Cli.Layouts;
 /// are written; a rule that would match something else tomorrow is worse than none.
 /// <list type="bullet">
 /// <item>Desktops: by name; unnamed ones, and ones whose name another desktop shares, also by id (<c>from: GUID</c>).</item>
-/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop, otherwise <c>title:</c> with spinner
-/// glyphs and the app's suffix stripped. Never a handle: windows without a lasting, unique title are left out with a note,
+/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop, otherwise <c>proc:NAME&amp;title:</c>
+/// with spinner glyphs and the app's suffix stripped; never a bare <c>title:</c>, which could catch another app's window. Never a handle: windows without a lasting, unique title are left out with a note,
 /// and so are Terminal and browser windows, whose title is only that of their selected tab.</item>
 /// <item>Tabs of connected browsers: <c>url=EXACT</c>, or <c>url:</c> without the query string when that still matches
 /// only this tab. Never an id. New-tab pages are left out. Their windows get no window rule: the tab rules place them.</item>
@@ -29,7 +29,8 @@ public static partial class LayoutExporter
     public sealed record SavedDesktop(string Name, string? From, IReadOnlyList<string> Windows, IReadOnlyList<string> Tabs);
 
     /// <param name="Unsaved">Windows and tabs left out because nothing about them lasts (their handle or id would).</param>
-    public sealed record Export(IReadOnlyList<SavedDesktop> Desktops, IReadOnlyList<LayoutNote> Notes, IReadOnlyList<string> Unsaved)
+    /// <param name="Order">Whether to write <c>order: true</c>: only where this Windows can reorder desktops, else the file would not apply.</param>
+    public sealed record Export(IReadOnlyList<SavedDesktop> Desktops, IReadOnlyList<LayoutNote> Notes, IReadOnlyList<string> Unsaved, bool Order = true)
     {
         public int Windows => Desktops.Sum(d => d.Windows.Count);
         public int Tabs => Desktops.Sum(d => d.Tabs.Count);
@@ -119,7 +120,7 @@ public static partial class LayoutExporter
                 windowRules[d.Id],
                 tabRules[d.Id]))
             .ToList();
-        return new Export(saved, notes, unsaved);
+        return new Export(saved, notes, unsaved, shell.Capabilities.Supports(ShellFeature.ReorderDesktops));
     }
 
     /// <summary>
@@ -135,10 +136,15 @@ public static partial class LayoutExporter
         if (TabApps.ByProcess(window.ProcessName) is not null)
             return null;
 
+        // Scoped to the app: a short title like "Cloud" (an Explorer folder) must not later catch a browser or Terminal
+        // window whose selected tab happens to contain the word.
+        if (window.ProcessName.Contains('&') || window.ProcessName == "?")
+            return null;
+
         var bare = StripStatus(window.Title);
         foreach (var title in new[] { StripAppSuffix(bare), bare }.Distinct(StringComparer.Ordinal))
         {
-            var rule = $"title:{title}";
+            var rule = $"proc:{window.ProcessName}{WindowSelector.AndTitle}{title}";
             if (!string.IsNullOrWhiteSpace(title) && OnlyOn(shell, rule, desktop))
                 return rule;
         }
@@ -225,11 +231,14 @@ public static partial class LayoutExporter
             return entry;
         }).ToList();
 
+        var options = new Dictionary<string, object> { ["others"] = "stay" };
+        if (export.Order)
+            options["order"] = true;
         var document = new Dictionary<string, object>
         {
             ["version"] = LayoutParser.CurrentVersion,
             ["desktops"] = desktops,
-            ["options"] = new Dictionary<string, object> { ["others"] = "stay", ["order"] = true },
+            ["options"] = options,
         };
 
         if (json)

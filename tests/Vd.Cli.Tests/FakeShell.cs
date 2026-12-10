@@ -133,10 +133,18 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public int CurrentNumber => Number(_current);
 
-    public void AddWindow(nint handle, string title, string process, int desktop, WindowFrame? frame = null) =>
-        _windows.Add(new FakeWindow(handle, title, 40, process, _desktops[desktop - 1].Id) { Frame = frame ?? new WindowFrame(0, 0, 800, 600, 96) });
+    public void AddWindow(nint handle, string title, string process, int desktop, WindowFrame? frame = null, int processId = 40) =>
+        _windows.Add(new FakeWindow(handle, title, processId, process, _desktops[desktop - 1].Id) { Frame = frame ?? new WindowFrame(0, 0, 800, 600, 96) });
 
     public void RemoveWindow(nint handle) => _windows.RemoveAll(w => w.Handle == handle);
+
+    /// <summary>Brings a window to the top of the z-order, as a click does; <see cref="GetWindows"/> lists it first.</summary>
+    public void Raise(nint handle)
+    {
+        var window = _windows.Single(w => w.Handle == handle);
+        _windows.Remove(window);
+        _windows.Insert(0, window);
+    }
 
     public void RetitleWindow(nint handle, string title) =>
         _windows[_windows.FindIndex(w => w.Handle == handle)] = _windows.Single(w => w.Handle == handle) with { Title = title };

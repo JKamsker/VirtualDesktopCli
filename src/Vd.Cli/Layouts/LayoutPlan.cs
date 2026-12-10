@@ -56,9 +56,10 @@ public sealed record LayoutPlan(
     int InPlace)
 {
     /// <summary>
-    /// Short fingerprint of the ordered changes: what moves where, what gets which name. <c>layout plan</c> prints it,
+    /// Short fingerprint of the changes: what moves where, what gets which name. <c>layout plan</c> prints it,
     /// and <c>layout apply --expect</c> refuses a plan that came out differently. Window titles are left out, since
-    /// they change all the time without changing what the plan does.
+    /// they change all the time without changing what the plan does, and so is the order of the lines: windows are
+    /// listed in z-order, which changes with every click. Desktops count by id where they exist, not only by name.
     /// </summary>
     public string Id
     {
@@ -66,16 +67,20 @@ public sealed record LayoutPlan(
         {
             var lines = Changes.Select(change => change switch
             {
-                CreateDesktopChange c => $"create|{c.Desktop.Name}",
+                CreateDesktopChange c => $"create|{Target(c.Desktop)}",
                 RenameDesktopChange r => $"rename|{r.Desktop.Existing!.Id}|{r.NewName}",
-                MoveDesktopChange m => $"order|{m.Desktop.Existing?.Id.ToString() ?? m.Desktop.Name}|{m.From}|{m.To}",
+                MoveDesktopChange m => $"order|{Target(m.Desktop)}|{m.From}|{m.To}",
                 RenameTerminalChange t => $"title|{t.Tab.Id}|{t.Tab.Title}|{t.Title}",
-                MoveTabsChange t => $"tabs|{t.Step.Kind}|{string.Join(",", t.Step.Tabs.Select(tab => tab.Id))}|{t.Step.Window?.HandleHex}|{t.Desktop.Name}|{t.OwnWindow}",
-                MoveWindowChange w => $"window|{w.Window.HandleHex}|{w.Desktop.Name}",
+                MoveTabsChange t => $"tabs|{t.Step.Kind}|{string.Join(",", t.Step.Tabs.Select(tab => tab.Id))}|{t.Step.Window?.HandleHex}|{Target(t.Desktop)}|{t.OwnWindow}",
+                MoveWindowChange w => $"window|{w.Window.HandleHex}|{Target(w.Desktop)}",
                 _ => change.Kind,
-            });
+            }).Order(StringComparer.Ordinal);
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines)));
             return Convert.ToHexStringLower(hash)[..10];
         }
     }
+
+    /// <summary>An existing desktop by id and name; one the plan creates by name (its id does not exist yet).</summary>
+    private static string Target(PlannedDesktop desktop) =>
+        desktop.Existing is { } existing ? $"{existing.Id}:{desktop.Name}" : $"new:{desktop.Name}";
 }

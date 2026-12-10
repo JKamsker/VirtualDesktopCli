@@ -81,6 +81,9 @@ public static class NativeHost
         private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
         private readonly SemaphoreSlim _writeLock = new(1, 1);
         private readonly string _pipe = PipeNames.For(hello.Browser, Environment.ProcessId);
+
+        // The browser started this host, so it does not change while the host runs.
+        private readonly Lazy<int?> _browserProcessId = new(() => ProcessTree.FindAncestor(Environment.ProcessId, TabApps.ProcessName(hello.Browser)));
         private int _nextId;
 
         public async Task RunAsync(CancellationToken ct)
@@ -182,7 +185,7 @@ public static class NativeHost
             if (request.Method == "info")
             {
                 var info = new HostInfo(hello.Protocol, hello.Browser, hello.ExtensionVersion, Environment.ProcessId, _pipe,
-                    CliVersion.Current, AppContext.BaseDirectory);
+                    CliVersion.Current, AppContext.BaseDirectory, _browserProcessId.Value);
                 return new PipeResponse(JsonSerializer.SerializeToElement(info, BridgeProtocol.Json));
             }
 

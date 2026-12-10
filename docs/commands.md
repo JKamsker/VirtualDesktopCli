@@ -33,7 +33,7 @@ vd
 ├── layout (l)               Arrange desktops, windows and tabs from a layout file, and roll it back
 │   ├── plan <FILE>                  numbered changes; changes nothing
 │   ├── apply <FILE>                 journaled, asks first  [--dry-run] [-y|--yes] [--expect PLANID]
-│   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [-y|--yes] [--force]
+│   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [-y|--yes] [--force] [--abandon]
 │   ├── save <FILE>                  current state as a layout file  [--force]
 │   └── history                      past applies
 ├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
@@ -50,7 +50,8 @@ A few details the tree leaves out:
 - `tab show --content` prints the last lines of a Windows Terminal tab. `--lines` sets how many (default 15).
 - `tab rename --clear` gives a Terminal tab's title back to the shell.
 - `setup` takes `edge`, `chrome`, `brave` or `firefox`; with none it connects every installed browser. See [tabs.md](tabs.md#setup).
-- The layout commands need `vd` 0.2.0 or newer. See [layouts.md](layouts.md).
+- The layout commands need a `0.2.0-ci.*` prerelease build (`--prerelease`) or 0.2.0 stable. See [layouts.md](layouts.md).
+- `layout rollback --abandon` gives up on the steps of a journal that can't be undone. See [layouts.md](layouts.md#journal-and-rollback).
 
 ## Selectors
 
@@ -73,6 +74,7 @@ Keywords win over names. A desktop literally named `next` has to be addressed by
 - `pid:1234`: windows of that process
 - `proc:chrome`: windows of that process name
 - `title:Inbox`: title contains "Inbox"
+- `proc:explorer&title:Cloud`: both at once, here Explorer windows whose title contains "Cloud". A title rule saved by `vd layout save` looks like this, so it can't catch a browser or Terminal window whose tab title has the same word.
 - any other text: title contains that text
 
 `window list` shows only the windows that Alt+Tab shows. Browser-tab proxy entries (`Windows.Internal.Shell.TabProxyWindow`) are left out, because they can't be moved on their own.
@@ -91,6 +93,12 @@ Keywords win over names. A desktop literally named `next` has to be addressed by
 - `window:0x1A2B`: every tab of that window
 - any other text: the title or URL contains that text
 
+`APP:REST` counts as a tab id only when REST is a number (`edge:123`) or the Terminal form (`terminal:0x1A2B:2`, `terminal:0x1A2B:active`). Anything else, like `edge://settings`, is text.
+
+### Empty selectors
+
+A prefix with nothing after it (`title:`, `proc:`, `url:`, `url=`, `domain:`, `group:`) is a usage error (exit 2), not "match everything". In a layout file the error gives the line.
+
 ### When a selector matches more than one thing
 
 - If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess.
@@ -108,7 +116,7 @@ All flags come **after** the command: `vd desktop list --json`, not `vd --json d
 | `-q`, `--quiet` | all | No status chatter, no prompts. Mutations succeed silently |
 | `--verbose` | all | Diagnostic detail on stderr |
 | `--no-color` | all | Plain output. `NO_COLOR` is honored too |
-| `--dry-run` | every command that changes something (and `tab focus`) | Print the plan and exit. Changes nothing, never prompts |
+| `--dry-run` | every command that changes desktops, windows or tabs, and `setup` (also `tab focus`) | Print the plan and exit. Changes nothing, never prompts |
 | `-y`, `--yes` | `desktop remove`, `tab close`, `layout apply`, `layout rollback` | Confirm without prompting |
 | `-h`, `--help` / `-v`, `--version` | all / root | Print to stdout, exit 0 |
 

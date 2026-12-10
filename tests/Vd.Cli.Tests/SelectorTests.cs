@@ -60,4 +60,34 @@ public class SelectorTests
     {
         Assert.Equal((nint)0x1A2B, WindowSelector.Parse("0x1a2b").Handle);
     }
+
+    [Fact]
+    public void Window_selector_combines_an_app_and_a_title()
+    {
+        var query = WindowSelector.Parse("proc:explorer.exe&title:Cloud & Co");
+
+        Assert.Equal(WindowQueryKind.ProcessTitle, query.Kind);
+        Assert.Equal("explorer", query.Process);
+        Assert.Equal("Cloud & Co", query.Value);
+
+        var shell = new FakeShell();
+        shell.AddWindow(0x830, "Cloud – File Explorer", "explorer", 1);
+        shell.AddWindow(0x840, "Cloud pricing — Mozilla Firefox", "firefox", 1);
+        Assert.Equal([(nint)0x830], WindowSelector.Resolve("proc:explorer&title:cloud", shell).Select(w => w.Handle));
+    }
+
+    [Theory]
+    [InlineData("title:")]
+    [InlineData("title:   ")]
+    [InlineData("proc:")]
+    [InlineData("process:")]
+    [InlineData("proc:explorer&title:")]
+    [InlineData("proc:&title:Cloud")]
+    public void Window_selector_rejects_a_prefix_with_nothing_after_it(string token)
+    {
+        var ex = Assert.Throws<CliException>(() => WindowSelector.Parse(token));
+
+        Assert.Equal(ExitCodes.Usage, ex.ExitCode);
+        Assert.Contains("nothing after the prefix", ex.Message);
+    }
 }

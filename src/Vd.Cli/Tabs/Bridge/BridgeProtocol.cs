@@ -23,6 +23,9 @@ public sealed record BrowserHello(string Type, int Protocol, string Browser, str
 /// <summary>What the host reports about itself and the browser it serves.</summary>
 /// <param name="HostVersion">The vd version running as the host; null from hosts older than 0.2.0.</param>
 /// <param name="HostDirectory">The folder the host runs from; anything but the setup copy locks the vd install.</param>
+/// <param name="BrowserProcessId">
+/// The browser process that started the host and owns its windows; null from older hosts or when it was not found.
+/// </param>
 public sealed record HostInfo(
     int Protocol,
     string Browser,
@@ -30,7 +33,8 @@ public sealed record HostInfo(
     int HostProcessId,
     string Pipe,
     string? HostVersion = null,
-    string? HostDirectory = null);
+    string? HostDirectory = null,
+    int? BrowserProcessId = null);
 
 public sealed record BrowserTabs(IReadOnlyList<BrowserWindow> Windows, IReadOnlyList<BrowserGroup> Groups);
 

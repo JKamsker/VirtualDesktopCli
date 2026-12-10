@@ -30,7 +30,7 @@ dotnet publish src/Vd.Cli -c Release -r win-x64 --self-contained -p:PublishSingl
   node --test "extension/test/*.test.mjs"
   ```
 
-CI runs both. `.github/workflows/windows-smoke.yml` also runs `tests/smoke/windows-smoke.ps1` on hosted Windows runners: a live test that creates, switches and removes real desktops. It changes desktops and windows, so run it yourself only on a throwaway VM.
+CI runs both. `.github/workflows/windows-smoke.yml` also runs `tests/smoke/windows-smoke.ps1` on hosted Windows runners (`windows-2025`, `windows-2022`, `windows-11-arm`, all must pass): a live test that creates, switches and removes real desktops. `build.yml` runs it on `windows-2025` too, before it publishes. It changes desktops and windows, so run it yourself only on a throwaway VM.
 
 ## Source layout
 
@@ -77,9 +77,17 @@ Every push to `main` publishes a new prerelease, so the latest `main` build is a
 dotnet tool update -g VirtualDesktopCli --prerelease
 ```
 
-The version is `<base>-ci.<run number>`. `<base>` is the larger of the `<Version>` in `src/Vd.Cli/Vd.Cli.csproj` and the patch after the latest stable tag: with `<Version>0.2.0</Version>` and the tag `v0.2.0` already out, `main` builds are `0.2.1-ci.N`. The run number only ever grows, so each build sorts above the one before. `ci.N` also sorts above `beta.N` of the same base, and every prerelease sorts below its stable release, so `dotnet tool update` without `--prerelease` keeps users on stable versions.
+The version is `<base>-ci.<run number>`. `<base>` is the largest of:
 
-A push that only changes documentation (`docs/`, `*.md`, `skills/`, `LICENSE`, `.github/ISSUE_TEMPLATE/`) is built and tested but not published. These builds are not signed for Firefox and get no GitHub release.
+- the `<Version>` in `src/Vd.Cli/Vd.Cli.csproj`,
+- the patch after the latest stable tag: with `<Version>0.2.0</Version>` and the tag `v0.2.0` already out, `main` builds are `0.2.1-ci.N`,
+- the version of the latest prerelease tag without its suffix: after `v0.3.0-beta.1`, `main` builds are `0.3.0-ci.N`.
+
+Only tags merged into the built commit count (`git tag --merged HEAD`), so a tag on another branch doesn't move `main`. The run number only ever grows, so each build sorts above the one before. `ci.N` sorts above `alpha.N` and `beta.N` of the same base (but below `rc.N`), and every prerelease sorts below its stable release, so `dotnet tool update` without `--prerelease` keeps users on stable versions.
+
+A push that only changes documentation (`docs/`, `*.md`, `skills/`, `LICENSE`, `.github/ISSUE_TEMPLATE/`) is built and tested but not published. These builds are not signed for Firefox and get no GitHub release. `README.md` and `THIRD-PARTY-NOTICES.md` don't count as documentation here: they are packed into the package, so a change to them publishes.
+
+When pushes to `main` pile up, not every one is published. Only one publish job runs at a time, and GitHub keeps at most one more waiting behind it. A newer run's publish cancels the one already waiting and takes its place. So once the running publish is done, only the newest waiting run publishes; the builds in between are skipped (their publish job shows as cancelled). Their packages are still in their `packages` workflow artifact.
 
 To start the next minor or major line, bump `<Version>` in the csproj (say to `0.3.0`). From then on `main` builds are `0.3.0-ci.N`.
 
@@ -97,8 +105,8 @@ After that, `main` builds continue as `0.2.1-ci.N`, unless the csproj already na
 For tags and `main` builds, the workflow:
 
 1. **Stamps the version** into the extension manifests. Browsers only take dotted numbers, and addons.mozilla.org signs each version once, so a prerelease (a beta tag or a `main` build) gets a unique number just below its release: `v1.2.3-beta.1` and `1.2.3-ci.N` stamp `1.2.2.<run number>` (`1.2.0-…` stamps `1.1.65535.<run>`, `1.0.0-…` stamps `0.65535.65535.<run>`). Tags must look like `v1.2.3` or `v1.2.3-beta.1`.
-2. **Builds and tests**, then signs the Firefox add-on for stable tags, if the `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. Signing comes only after the tests pass, since each version can be signed once. These are free API keys from addons.mozilla.org (Developer Hub > Manage API Keys); the add-on is signed as unlisted, with no public listing. Prereleases and `main` builds are not signed.
-3. **Packs**, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored. Only one publish per branch or tag runs at a time, and a running one is never cancelled.
+2. **Builds and tests**, and runs the live smoke test (`tests/smoke/windows-smoke.ps1`) on a `windows-2025` runner; nothing is published unless it passes. Then it signs the Firefox add-on for stable tags, if the `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. Signing comes only after the tests pass, since each version can be signed once. These are free API keys from addons.mozilla.org (Developer Hub > Manage API Keys); the add-on is signed as unlisted, with no public listing. Prereleases and `main` builds are not signed.
+3. **Packs**, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored. Only one publish per branch or tag runs at a time, and a running one is never cancelled (see above for what happens to waiting ones).
 4. **Creates a GitHub release** (tags only) with:
    - the `.nupkg`
    - standalone `vd-<version>-win-x64.zip` and `vd-<version>-win-arm64.zip`
@@ -117,6 +125,6 @@ The COM interop in `src/Vd.Cli/Shell/Interop` is ported from [MScholtes/VirtualD
 
 - On .NET 5+, `UnmanagedType.HString` and `InterfaceIsIInspectable` are not supported. HSTRINGs are therefore marshalled through `combase.dll`, and `IApplicationView` declares the three IInspectable slots by hand.
 - App-id parameters are declared `LPWStr`, matching the native `PCWSTR`. The original passed BSTRs, which happens to work.
-- `vd` enumerates windows through the shell's application-view collection, which is what Alt+Tab uses, instead of `EnumDesktopWindows` plus title heuristics.
+- `vd` enumerates windows through the shell's application-view collection, which is what Alt+Tab uses, instead of `EnumDesktopWindows` plus title heuristics. The exception is variant A (Windows 10 1607 to 1709, Server 2016), whose view layout is unverified: there `vd` uses `EnumWindows` and the documented `IVirtualDesktopManager`, and never calls a view method (see [windows-versions.md](windows-versions.md#what-ci-covers)).
 - Upstream ships one executable per Windows release. `vd` carries every layout (`Shell/Interop/Variants/`) and picks one at startup from the build number and update revision, then confirms it by asking explorer for the interfaces. Some releases changed the vtable without changing the GUID, so the build number decides between those. See [windows-versions.md](windows-versions.md).
 - Parameters that take an `IApplicationView` are raw interface pointers, because the view GUID changed in 1803 and 1809 while the interfaces that take views did not.

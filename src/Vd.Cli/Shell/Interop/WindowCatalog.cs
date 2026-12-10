@@ -51,6 +51,83 @@ internal static class WindowCatalog
     }
 
     /// <summary>
+    /// Where vd's IApplicationView declaration is unverified (<see cref="ShellCapabilities.WindowViews"/> false), it
+    /// calls nothing on a view: windows come from EnumWindows, filtered like Alt+Tab, and their desktop from the
+    /// documented IVirtualDesktopManager. No app ids, and pins only as far as the public API reports them.
+    /// </summary>
+    public static List<WindowInfo> EnumeratePublic(ShellServices shell, IReadOnlyList<DesktopInfo> desktops)
+    {
+        var byId = desktops.ToDictionary(d => d.Id);
+        var processNames = new Dictionary<int, string>();
+        var windows = new List<WindowInfo>();
+        foreach (var hwnd in NativeMethods.GetTopLevelWindows())
+        {
+            try
+            {
+                if (IsSwitcherWindow(hwnd) && DescribePublic(shell, hwnd, byId, processNames) is { } window)
+                    windows.Add(window);
+            }
+            catch (Exception ex) when (IsViewFailure(ex))
+            {
+                // The window closed while we looked at it.
+            }
+        }
+
+        return windows;
+    }
+
+    /// <summary>A window as the public API sees it, or null when the shell does not place it on any desktop.</summary>
+    public static WindowInfo? DescribePublic(
+        ShellServices shell,
+        IntPtr hwnd,
+        IReadOnlyDictionary<Guid, DesktopInfo> desktopsById,
+        Dictionary<int, string>? processNameCache = null)
+    {
+        Guid id;
+        try
+        {
+            id = shell.PublicManager.GetWindowDesktopId(hwnd);
+        }
+        catch (Exception ex) when (IsViewFailure(ex))
+        {
+            return null;
+        }
+
+        if (id == Guid.Empty)
+            return null;
+
+        NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
+        var isPinned = id == ShellGuids.WindowOnAllDesktops;
+        var isAppPinned = id == ShellGuids.AppOnAllDesktops;
+        desktopsById.TryGetValue(id, out var desktop);
+        return new WindowInfo(
+            hwnd,
+            NativeMethods.GetWindowTitle(hwnd),
+            processId,
+            GetProcessName(processId, processNameCache),
+            null,
+            desktop?.Id,
+            desktop?.Number,
+            desktop?.Name,
+            isPinned,
+            isAppPinned);
+    }
+
+    /// <summary>Roughly what Alt+Tab shows: visible, titled, unowned (or app) windows that are no tool windows.</summary>
+    private static bool IsSwitcherWindow(IntPtr hwnd)
+    {
+        if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.GetWindowTextLength(hwnd) == 0)
+            return false;
+
+        var exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
+        var appWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
+        if (!appWindow && ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0 || NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero))
+            return false;
+
+        return NativeMethods.GetWindowClass(hwnd) != TabProxyClass;
+    }
+
+    /// <summary>
     /// What one bad view can throw: COM and Win32 errors (<see cref="ExternalException"/>, which includes
     /// <see cref="COMException"/>), a vanished handle or process, access denied, or an object that is no view.
     /// </summary>

@@ -64,6 +64,49 @@ internal static partial class NativeMethods
     [LibraryImport("kernel32.dll")]
     public static partial uint GetCurrentThreadId();
 
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const int WS_EX_APPWINDOW = 0x00040000;
+    public const uint GW_OWNER = 4;
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsWindowVisible(IntPtr hwnd);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    public static partial int GetWindowLong(IntPtr hwnd, int index);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetWindow(IntPtr hwnd, uint command);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool EnumWindows(delegate* unmanaged<IntPtr, IntPtr, int> callback, IntPtr state);
+
+    /// <summary>Every top-level window, in z-order (topmost first).</summary>
+    public static unsafe List<IntPtr> GetTopLevelWindows()
+    {
+        var windows = new List<IntPtr>();
+        var handle = GCHandle.Alloc(windows);
+        try
+        {
+            EnumWindows(&CollectWindow, GCHandle.ToIntPtr(handle));
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        return windows;
+    }
+
+    [UnmanagedCallersOnly]
+    private static int CollectWindow(IntPtr hwnd, IntPtr state)
+    {
+        ((List<IntPtr>)GCHandle.FromIntPtr(state).Target!).Add(hwnd);
+        return 1;
+    }
+
     public static unsafe string GetWindowClass(IntPtr hwnd)
     {
         const int MaxClassName = 256;

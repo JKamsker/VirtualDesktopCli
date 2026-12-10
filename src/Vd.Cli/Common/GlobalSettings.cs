@@ -33,4 +33,11 @@ public class MutatingSettings : GlobalSettings
     [CommandOption("--dry-run")]
     [Description("Show what would change and exit without changing anything")]
     public bool DryRun { get; set; }
+
+    /// <summary>
+    /// Whether this run changes desktops or windows through the shell. On a build newer than vd knows, such runs
+    /// need VD_ALLOW_UNKNOWN_BUILD=1 (see <see cref="UnknownBuildGuard"/>). Commands that only touch browsers,
+    /// Terminal or vd's own files say false.
+    /// </summary>
+    public virtual bool ChangesShell => !DryRun;
 }

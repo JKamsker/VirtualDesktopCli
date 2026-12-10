@@ -337,6 +337,9 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
                 if (TabSelector.HiddenTerminalTab(rule.Match, context.Snapshot) is { } hidden)
                 {
                     context.Notes.Add(HiddenNote(rule.Match, hidden.Window, "it stays where it is", rule.Line));
+
+                    // The note promises it stays, so 'others' must not carry its window off either.
+                    context.Held.Add(hidden.Window.Handle);
                     continue;
                 }
 
@@ -510,6 +513,7 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
     {
         var placed = windowClaims.Keys
             .Concat(tabs.MovedWhole).Concat(tabs.JoinTargets).Concat(tabs.Hosts).Concat(tabs.Emptied).Concat(tabs.Kept)
+            .Concat(context.Held)
             .ToHashSet();
 
         foreach (var window in shell.GetWindows())
@@ -578,5 +582,8 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         public List<LayoutNote> Notes { get; } = [];
         public List<string> Conflicts { get; } = [];
         public int InPlace { get; set; }
+
+        /// <summary>Windows a rule names but cannot place now (a hidden Terminal tab): 'others' leaves them alone.</summary>
+        public HashSet<nint> Held { get; } = [];
     }
 }

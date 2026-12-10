@@ -62,13 +62,13 @@ public static class TabSelector
             switch (prefix)
             {
                 case "domain":
-                    return new TabQuery(TabQueryKind.Domain, StripWww(rest.ToLowerInvariant()));
+                    return new TabQuery(TabQueryKind.Domain, StripWww(NotEmpty(rest, token).ToLowerInvariant()));
                 case "url":
-                    return new TabQuery(TabQueryKind.Url, rest);
+                    return new TabQuery(TabQueryKind.Url, NotEmpty(rest, token));
                 case "title":
-                    return new TabQuery(TabQueryKind.Title, rest);
+                    return new TabQuery(TabQueryKind.Title, NotEmpty(rest, token));
                 case "group":
-                    return new TabQuery(TabQueryKind.Group, rest);
+                    return new TabQuery(TabQueryKind.Group, NotEmpty(rest, token));
                 case "window":
                     var window = WindowSelector.Parse(rest);
                     return window.Kind == WindowQueryKind.Handle
@@ -79,12 +79,43 @@ public static class TabSelector
             if (prefix == TabApps.Terminal && rest.EndsWith(":" + ActiveSuffix, StringComparison.OrdinalIgnoreCase))
                 return new TabQuery(TabQueryKind.Id, token, ActiveTerminalHandle(token, rest[..^(ActiveSuffix.Length + 1)]));
 
-            if (TabApps.Find(prefix) is not null && rest.Length > 0)
+            // edge:123 or terminal:0x1A2B:2; "edge://settings" or "edge:beta" are text, not ids.
+            if (TabApps.Find(prefix) is not null && IsIdPart(prefix, rest))
                 return new TabQuery(TabQueryKind.Id, token);
         }
 
         return new TabQuery(TabQueryKind.Text, token);
     }
+
+    /// <summary>What follows "app:" in a tab id: a number, or for Terminal a window handle and a number.</summary>
+    private static bool IsIdPart(string app, string rest)
+    {
+        if (IsNumber(rest))
+            return true;
+        if (app != TabApps.Terminal)
+            return false;
+
+        var colon = rest.LastIndexOf(':');
+        if (colon <= 0 || !IsNumber(rest[(colon + 1)..]))
+            return false;
+        try
+        {
+            return WindowSelector.Parse(rest[..colon]).Kind == WindowQueryKind.Handle;
+        }
+        catch (CliException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsNumber(string text) =>
+        text.Length > 0 && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+
+    /// <summary>"title:" alone would match every tab, so `vd tab close "title:" --all` would close them all.</summary>
+    private static string NotEmpty(string value, string token) =>
+        value.Length > 0
+            ? value
+            : throw CliException.Usage($"'{token}' has nothing after the prefix, so it would match every tab.", $"Use {Syntax}.");
 
     private static nint ActiveTerminalHandle(string token, string handle)
     {

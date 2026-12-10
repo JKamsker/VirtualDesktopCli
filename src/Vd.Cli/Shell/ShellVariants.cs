@@ -9,13 +9,18 @@ namespace Vd.Cli.Shell;
 /// <param name="Id">Letter A..I, oldest first.</param>
 /// <param name="Releases">The Windows releases that use this layout.</param>
 /// <param name="NamesSinceBuild">First build with desktop names; null when the variant has none.</param>
+/// <param name="ViewsVerified">
+/// Whether vd's declaration of this variant's IApplicationView is confirmed. If not, vd calls no method on a view:
+/// it lists and places windows through the public IVirtualDesktopManager and cannot pin (see docs/windows-versions.md).
+/// </param>
 public sealed record ShellVariant(
     string Id,
     string Releases,
     int? NamesSinceBuild,
     bool ReorderDesktops,
     bool Wallpapers,
-    bool AnimatedSwitch)
+    bool AnimatedSwitch,
+    bool ViewsVerified = true)
 {
     public bool HasNames(int build) => NamesSinceBuild is { } since && build >= since;
 
@@ -26,7 +31,11 @@ public sealed record ShellVariant(
         ReorderDesktops,
         Wallpapers,
         AnimatedSwitch,
-        note);
+        note)
+    {
+        WindowViews = ViewsVerified,
+        UnknownBuild = build > ShellVariants.NewestKnownBuild,
+    };
 
     public override string ToString() => $"{Id} ({Releases})";
 }
@@ -34,7 +43,8 @@ public sealed record ShellVariant(
 public static class ShellVariants
 {
     /// <summary>Windows 10 1607-1709, Windows Server 2016 (builds 14393 to 16299).</summary>
-    public static readonly ShellVariant A = new("A", "Windows 10 1607 to 1709 / Windows Server 2016", null, false, false, false);
+    /// <remarks>Its IApplicationView layout is unverified (no CI runner has this build), so vd never calls into a view here.</remarks>
+    public static readonly ShellVariant A = new("A", "Windows 10 1607 to 1709 / Windows Server 2016", null, false, false, false, ViewsVerified: false);
 
     /// <summary>Windows 10 1803 (build 17134).</summary>
     public static readonly ShellVariant B = new("B", "Windows 10 1803", null, false, false, false);
@@ -65,8 +75,14 @@ public static class ShellVariants
     /// <summary>Oldest supported build: Windows 10 1607 / Windows Server 2016.</summary>
     public const int MinimumBuild = 14393;
 
-    /// <summary>The newest build vd was checked against. Newer builds use <see cref="I"/>.</summary>
+    /// <summary>
+    /// The newest build vd was checked against. Newer builds use <see cref="I"/> for reading; changing anything
+    /// there needs <see cref="AllowUnknownBuildVariable"/>, since a changed layout would call the wrong methods.
+    /// </summary>
     public const int NewestKnownBuild = 26300;
+
+    /// <summary>Set to 1 to let vd change desktops, windows and tabs on a build newer than <see cref="NewestKnownBuild"/>.</summary>
+    public const string AllowUnknownBuildVariable = "VD_ALLOW_UNKNOWN_BUILD";
 
     /// <summary>
     /// The variants to try for a build, best guess first. The rest are neighbours with different IIDs, so a wrong

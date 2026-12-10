@@ -58,8 +58,18 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
             }
 
             var processName = TabApps.ProcessName(connection.Info.Browser);
-            var candidates = windows
+            var own = windows
                 .Where(w => w.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase) && !taken.Contains(w.Handle))
+                .ToList();
+
+            // Edge and Edge Beta are both msedge and share the hints of "edge": only the windows of the browser
+            // process behind this connection may match, or a remembered pair could hand one the other's window.
+            // If none of them belongs to that process, the guess is off and the title match alone decides, as before.
+            var owner = connection.Info.BrowserProcessId ?? ProcessTree.FindAncestor(connection.Info.HostProcessId, processName);
+            if (owner is { } browserProcess && own.Any(w => w.ProcessId == browserProcess))
+                own = own.Where(w => w.ProcessId == browserProcess).ToList();
+
+            var candidates = own
                 .Select(w => new BrowserWindowMatcher.Candidate(w.Handle, w.Title, shell.GetWindowFrame(w.Handle)))
                 .ToList();
 

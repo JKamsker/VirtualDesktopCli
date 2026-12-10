@@ -1,6 +1,6 @@
 # vd
 
-[![Build](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml?query=branch%3Amain) [![NuGet](https://img.shields.io/nuget/v/VirtualDesktopCli?logo=nuget&label=nuget)](https://www.nuget.org/packages/VirtualDesktopCli) [![NuGet prerelease](https://img.shields.io/nuget/vpre/VirtualDesktopCli?logo=nuget&label=nuget%20pre)](https://www.nuget.org/packages/VirtualDesktopCli#versions-body-tab) [![Downloads](https://img.shields.io/nuget/dt/VirtualDesktopCli?logo=nuget&label=downloads)](https://www.nuget.org/packages/VirtualDesktopCli) [![Release](https://img.shields.io/github/v/release/JKamsker/VirtualDesktopCli?label=release)](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) [![License: MIT](https://img.shields.io/github/license/JKamsker/VirtualDesktopCli)](https://github.com/JKamsker/VirtualDesktopCli/blob/main/LICENSE)
+[![Build](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml?query=branch%3Amain) [![NuGet](https://img.shields.io/nuget/v/VirtualDesktopCli?logo=nuget&label=nuget)](https://www.nuget.org/packages/VirtualDesktopCli) [![NuGet prerelease](https://img.shields.io/nuget/vpre/VirtualDesktopCli?logo=nuget&label=nuget%20pre)](https://www.nuget.org/packages/VirtualDesktopCli#versions-body-tab) [![Release](https://img.shields.io/github/v/release/JKamsker/VirtualDesktopCli?label=release)](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) [![License: MIT](https://img.shields.io/github/license/JKamsker/VirtualDesktopCli)](https://github.com/JKamsker/VirtualDesktopCli/blob/main/LICENSE)
 
 **Windows virtual desktops, windows and browser/Terminal tabs, from the command line.**
 
@@ -36,12 +36,12 @@ Applied 4 of 4 changes from work.vd.yaml. Undo with 'vd layout rollback' (journa
 ## Install
 
 ```powershell
-dotnet tool install -g VirtualDesktopCli     # puts `vd` on your PATH
+dotnet tool install -g VirtualDesktopCli --prerelease     # puts `vd` on your PATH
 ```
 
-To update later, run `dotnet tool update -g VirtualDesktopCli`. For the latest build from `main`, add `--prerelease` to either command.
+The features below are in the prerelease builds until 0.2.0. To update later, run `dotnet tool update -g VirtualDesktopCli --prerelease`.
 
-No .NET? Every [release](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) has a standalone `vd-<version>-win-x64.zip` (and `win-arm64`). Unzip it anywhere and run `vd.exe`.
+No .NET? Tagged releases come with a standalone `vd-<version>-win-x64.zip` (and `win-arm64`): unzip it anywhere and run `vd.exe`. The current release predates them; the next one on the [releases](https://github.com/JKamsker/VirtualDesktopCli/releases) page will include them.
 
 Then run `vd doctor` to check that your machine is supported.
 
@@ -53,10 +53,10 @@ Then run `vd doctor` to check that your machine is supported.
 vd desktop list
 ```
 
-**2. Make a desktop and name it.** `--switch` takes you there.
+**2. Make a desktop and name it.** It is added at the end; you stay where you are.
 
 ```powershell
-vd desktop create --name Work --switch
+vd desktop create --name Work
 vd desktop rename 1 Main                     # name an existing one
 ```
 
@@ -85,7 +85,7 @@ vd layout apply today.vd.yaml
 vd layout rollback                           # changed your mind? undo the last apply
 ```
 
-Every command has `--help`, and every command that changes something has `--dry-run`.
+Every command has `--help`, and every command that changes desktops, windows or tabs has `--dry-run`.
 
 ## Browser tabs
 

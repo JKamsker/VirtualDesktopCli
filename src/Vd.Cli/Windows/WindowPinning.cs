@@ -33,6 +33,8 @@ public sealed class WindowPinning(IVirtualDesktopShell shell, CliRuntime runtime
 
     public int Apply(WindowPinSettings settings, bool pin)
     {
+        // Checked first, so a dry run on such a build says so too.
+        shell.Capabilities.Require(ShellFeature.PinWindows);
         var matched = WindowSelector.ResolveTargets(settings.Window, shell, settings.All);
         var action = pin ? "window.pin" : "window.unpin";
         var scope = settings.App ? "app" : "window";

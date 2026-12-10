@@ -25,8 +25,7 @@ jobs:
   smoke:
     name: smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # windows-2022 and windows-11-arm are not verified yet; only windows-2025 must pass.
-    continue-on-error: ${{ matrix.experimental }}
+    # Every image must pass. build.yml runs the same script on windows-2025 before it publishes.
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -34,13 +33,10 @@ jobs:
         include:
           - os: windows-2025
             variant: I
-            experimental: false
           - os: windows-2022
             variant: D
-            experimental: true
           - os: windows-11-arm
             variant: I
-            experimental: true
     steps:
       - uses: actions/checkout@v7
 

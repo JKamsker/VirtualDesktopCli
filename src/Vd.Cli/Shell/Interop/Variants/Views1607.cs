@@ -2,6 +2,9 @@
 // IIDs from MScholtes/VirtualDesktop VirtualDesktopServer2016.cs (MIT, Markus Scholtes).
 // UNVERIFIED: MScholtes declares this IApplicationView without the three IInspectable slots, Grabacr07/VirtualDesktop
 // (Build10240) with them. vd follows Grabacr07, like vd's newer variants; no CI runner has this build.
+// Because a wrong guess would call the wrong method (SetCloak instead of GetVisibility, say), vd calls none of the
+// IApplicationView methods below on this variant (ShellVariant.ViewsVerified is false): windows are listed and
+// placed through the public IVirtualDesktopManager, and a view is only handed back to explorer's own managers.
 // See docs/windows-versions.md.
 using System.Runtime.InteropServices;
 

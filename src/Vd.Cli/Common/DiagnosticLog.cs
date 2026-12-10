@@ -21,7 +21,8 @@ public sealed class DiagnosticLog(string? directory = null)
                 .AppendLine($"CommandLine: {Environment.CommandLine}")
                 .AppendLine($"Command: {runtime.Command ?? "(not resolved)"}")
                 .AppendLine($"OutputMode: {runtime.Mode} (from {runtime.ModeSource})")
-                .AppendLine($"OS: {Environment.OSVersion} (build {ShellCompatibility.CurrentVersion}, shell variant: {ShellCompatibility.CurrentVariant?.Id ?? "unsupported"})")
+                .AppendLine($"OS: {Environment.OSVersion} (build {ShellCompatibility.CurrentVersion}, predicted shell variant: {ShellCompatibility.CurrentVariant?.Id ?? "unsupported"})")
+                .AppendLine($"Shell: {Connected(ShellCompatibility.Connected)}")
                 .AppendLine($"Runtime: {Environment.Version}, 64-bit process: {Environment.Is64BitProcess}")
                 .AppendLine($"Apartment: {Thread.CurrentThread.GetApartmentState()}")
                 .AppendLine()
@@ -39,5 +40,17 @@ public sealed class DiagnosticLog(string? directory = null)
         {
             return null;
         }
+    }
+
+    private static string Connected(ShellCapabilities? connected) => connected is null
+        ? "not connected"
+        : $"connected variant {connected.Variant}, {connected.Platform}; features: {DescribeFeatures(connected)}"
+            + (connected.Note is { } note ? $". {note}" : string.Empty);
+
+    /// <summary>"desktop names, reorder desktops, …" or "none of the optional ones".</summary>
+    public static string DescribeFeatures(ShellCapabilities capabilities)
+    {
+        var features = ShellCapabilities.AllFeatures.Where(capabilities.Supports).Select(f => ShellCapabilities.Label(f).ToLowerInvariant()).ToList();
+        return features.Count == 0 ? "none of the optional ones" : string.Join(", ", features);
     }
 }

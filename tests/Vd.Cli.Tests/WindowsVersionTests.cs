@@ -244,4 +244,104 @@ public sealed class WindowsVersionTests : IDisposable
         File.WriteAllText(path, content);
         return path;
     }
+
+    [Fact]
+    public void Only_variant_A_has_unverified_window_views_and_there_pinning_is_off()
+    {
+        Assert.Equal(["A"], ShellVariants.All.Where(v => !v.ViewsVerified).Select(v => v.Id));
+
+        foreach (var build in new[] { 14393, 15063, 16299 })
+        {
+            var capabilities = ShellVariants.Select(build, 0)!.Capabilities(build, 0);
+            Assert.False(capabilities.WindowViews);
+            Assert.False(capabilities.Supports(ShellFeature.PinWindows));
+        }
+
+        foreach (var build in new[] { 17134, 17763, 20348, 22000, 22631, 26100 })
+            Assert.True(ShellVariants.Select(build, 3085)!.Capabilities(build, 3085).Supports(ShellFeature.PinWindows));
+    }
+
+    [Fact]
+    public void On_1607_pinning_is_unsupported_even_as_a_dry_run_and_doctor_says_why()
+    {
+        var cli = Cli(ShellVariants.A, 14393);
+
+        var pin = cli.Run("window", "pin", "0x200", "--dry-run", "--json");
+        Assert.Equal(ExitCodes.Conflict, pin.ExitCode);
+        Assert.Equal("unsupported", pin.Json().GetProperty("error").GetProperty("kind").GetString());
+        Assert.Equal(ExitCodes.Conflict, cli.Run("window", "unpin", "0x200", "--app").ExitCode);
+        Assert.Empty(cli.Shell.Calls);
+
+        // Moving still works: vd uses the public API there.
+        Assert.Equal(0, cli.Run("window", "move", "0x200", "3").ExitCode);
+
+        var checks = cli.Run("doctor", "--json").Json().GetProperty("data").GetProperty("checks").EnumerateArray()
+            .ToDictionary(c => c.GetProperty("name").GetString()!);
+        Assert.Equal("unverified on this build, using the public API (no pinning)", checks["Window views"].GetProperty("detail").GetString());
+        Assert.True(checks["Window views"].GetProperty("warning").GetBoolean());
+        Assert.False(checks["Pin to all desktops"].GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public void A_build_newer_than_vd_knows_reads_but_changes_nothing_without_the_opt_in()
+    {
+        var cli = Cli(ShellVariants.I, ShellVariants.NewestKnownBuild + 100);
+        Environment.SetEnvironmentVariable(ShellVariants.AllowUnknownBuildVariable, null);
+        try
+        {
+            Assert.Equal(0, cli.Run("desktop", "list").ExitCode);
+            Assert.Equal(0, cli.Run("window", "list").ExitCode);
+            Assert.Equal(0, cli.Run("desktop", "switch", "2", "--dry-run").ExitCode);
+
+            var refused = cli.Run("desktop", "switch", "2", "--json");
+            Assert.Equal(ExitCodes.Conflict, refused.ExitCode);
+            var error = refused.Json().GetProperty("error");
+            Assert.Equal("unsupported", error.GetProperty("kind").GetString());
+            Assert.Contains(ShellVariants.AllowUnknownBuildVariable, error.GetProperty("hint").GetString());
+            Assert.Equal(ExitCodes.Conflict, cli.Run("window", "move", "0x200", "3").ExitCode);
+            Assert.Empty(cli.Shell.Calls);
+
+            var doctor = cli.Run("doctor", "--json").Json().GetProperty("data").GetProperty("checks").EnumerateArray()
+                .Single(c => c.GetProperty("name").GetString() == "Newer build");
+            Assert.True(doctor.GetProperty("warning").GetBoolean());
+            Assert.Contains("changes nothing until", doctor.GetProperty("detail").GetString());
+
+            Environment.SetEnvironmentVariable(ShellVariants.AllowUnknownBuildVariable, "1");
+            Assert.Equal(0, cli.Run("desktop", "switch", "2").ExitCode);
+            Assert.Equal(["switch 2"], cli.Shell.Calls);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ShellVariants.AllowUnknownBuildVariable, null);
+        }
+
+        // The newest checked build itself needs no opt-in.
+        var known = Cli(ShellVariants.I, ShellVariants.NewestKnownBuild);
+        Assert.Equal(0, known.Run("desktop", "switch", "2").ExitCode);
+    }
+
+    [Fact]
+    public void Doctor_shows_the_prediction_on_the_build_row_and_the_connection_on_the_shell_row()
+    {
+        var cli = Cli(ShellVariants.C, 17763);
+
+        var checks = cli.Run("doctor", "--json").Json().GetProperty("data").GetProperty("checks").EnumerateArray()
+            .ToDictionary(c => c.GetProperty("name").GetString()!, c => c.GetProperty("detail").GetString()!);
+
+        Assert.Contains("expected", checks["Windows build"]);
+        Assert.StartsWith("variant C connected", checks["Shell interface"]);
+        Assert.Contains("features:", checks["Shell interface"]);
+        Assert.DoesNotContain("Windows 10 1809 to 22H2", checks["Shell interface"]); // the release text is the build row's
+    }
+
+    [Theory]
+    [InlineData(10240)]
+    [InlineData(25314)]
+    public void Connecting_on_a_build_without_a_variant_reports_why(int build)
+    {
+        var ex = Assert.Throws<CliException>(() => Vd.Cli.Shell.Interop.ShellServices.Connect(build, 0));
+
+        Assert.Equal("unsupported", ex.Kind);
+        Assert.Contains(build.ToString(System.Globalization.CultureInfo.InvariantCulture), ex.Message);
+    }
 }

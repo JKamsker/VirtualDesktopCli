@@ -8,6 +8,9 @@ namespace Vd.Cli.Tabs;
 
 public sealed class TabCloseSettings : MutatingSettings
 {
+    /// <summary>Closing goes through the browser extension; no desktop or window moves.</summary>
+    public override bool ChangesShell => false;
+
     [CommandArgument(0, "<TAB>")]
     [Description("Tab(s) to close: " + TabSelector.Syntax)]
     public string Tab { get; set; } = string.Empty;

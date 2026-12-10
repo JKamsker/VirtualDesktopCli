@@ -1,6 +1,6 @@
 ---
 name: organize-desktops
-description: Tidy up Windows 11 virtual desktops with the `vd` CLI. Takes a snapshot of every desktop, window, browser tab and Windows Terminal tab, proposes a grouping into named virtual desktops as an ASCII map plus a `vd` layout file whose numbered change list comes from `vd layout plan`, lets the user adjust it, then applies it in one journaled step (creates and names desktops, moves windows, splits browser tabs into per-group windows, names generic Terminal tabs), verifies the result and offers a one-command rollback. Use this whenever the user wants to organize, sort, group, declutter or clean up their desktops, windows or tabs, says they have too many tabs or windows open, wants one desktop per project or topic, asks where things should go, or wants Terminal tabs named after what they do, even if they never say "vd" or "virtual desktop".
+description: Tidy up Windows 10/11 virtual desktops with the `vd` CLI. Takes a snapshot of every desktop, window, browser tab and Windows Terminal tab, proposes a grouping into named virtual desktops as an ASCII map plus a `vd` layout file whose numbered change list comes from `vd layout plan`, lets the user adjust it, then applies it in one journaled step (creates and names desktops, moves windows, splits browser tabs into per-group windows, names generic Terminal tabs), verifies the result and offers a one-command rollback. Use this whenever the user wants to organize, sort, group, declutter or clean up their desktops, windows or tabs, says they have too many tabs or windows open, wants one desktop per project or topic, asks where things should go, or wants Terminal tabs named after what they do, even if they never say "vd" or "virtual desktop".
 ---
 
 # Organize desktops
@@ -11,8 +11,12 @@ The `vd` CLI does all the work; the commands you need are under **Command refere
 
 ## 0. Preconditions
 
-1. `vd layout --help` must succeed: this skill needs the layout commands, which older versions of `vd` lack. If `vd` is missing, install it with `dotnet tool install -g VirtualDesktopCli` (needs .NET 10). If `vd` runs but `vd layout --help` fails, it is too old: run `dotnet tool update -g VirtualDesktopCli`. Without .NET, use the standalone zip from https://github.com/JKamsker/VirtualDesktopCli/releases.
-2. `vd doctor` shows which browsers are connected (`Tabs: Edge ok`). A running browser that isn't connected can still be organized, but only as whole windows; its tabs can't be split. Mention `vd setup` once (it walks the user through adding the browser extension) and carry on. Don't block on it.
+1. `vd layout --help` must succeed: this skill needs the layout commands, which older versions of `vd` lack. Until 0.2.0 stable ships, they are only in prerelease builds. If `vd` is missing, install it with `dotnet tool install -g VirtualDesktopCli --prerelease` (needs .NET 10). If `vd` runs but `vd layout --help` fails, it is too old: run `dotnet tool update -g VirtualDesktopCli --prerelease`. Without .NET, use the standalone zip of a tagged release from https://github.com/JKamsker/VirtualDesktopCli/releases, once one includes it.
+2. Read `data.capabilities` from `vd doctor --json`. It says what this Windows can do, and the plan must stay inside it:
+   - `desktopNames: false` (Windows 10 before 2004): desktops can't be created with a name or renamed. Plan only placements onto existing desktops, each claimed with `from: N` and named `Desktop N` (e.g. `- name: Desktop 3` + `from: 3`). Don't create desktops (suggest the user adds more first if needed), and never write `order: true`.
+   - `reorderDesktops: false` (Windows 10, Server 2016 to 2022): never write `options: { order: true }`.
+   Say in the proposal what this Windows can't do.
+3. `vd doctor` shows which browsers are connected (`Tabs: Edge ok`). A running browser that isn't connected can still be organized, but only as whole windows; its tabs can't be split. Mention `vd setup` once (it walks the user through adding the browser extension) and carry on. Don't block on it.
 
 ## 1. Understand what the user wants
 
@@ -97,7 +101,7 @@ terminal:
 
 - Only what a rule names moves; everything else stays. Leave out anything that stays where it is, and never list this session's terminal. Leave `options.others` at its default (`stay`) unless the user asks to sweep leftovers somewhere; if you do use `others`, list this session's terminal under the desktop it is on now, so it cannot be swept away (`vd` also leaves the foreground window alone, with a note).
 - A comma-separated id list is one rule. `vd` moves tabs the gentlest way: it joins a browser window already on that desktop, moves a whole window when all of its tabs are listed, or opens a new window. `window: own` keeps tabs in a window of their own, e.g. separating "Reviews" from leftovers on Main.
-- Existing desktops: list them by their real name (case doesn't matter). An unnamed desktop shown as "Desktop 4" has no name: claim it with `from: 4` plus a `name:`, which renames it. New desktops are created at the end; add `options: { order: true }` only if the user asked for an order.
+- Existing desktops: list them by their real name (case doesn't matter). An unnamed desktop shown as "Desktop 4" has no name: claim it with `from: 4` plus a `name:`, which renames it. New desktops are created at the end; add `options: { order: true }` only if the user asked for an order and `reorderDesktops` is true.
 - Terminal titles go under `terminal:`. Only write `terminal:` ids (there or as tab rules) for tabs on the **current** desktop; elsewhere Terminal hides its tabs, so `vd` can only note them. They become follow-ups (step 6). Titles are set before any window moves, so a Terminal window that moves away still gets its name.
 - A layout never removes a desktop. If the plan needs one gone, that is a separate `vd desktop remove`, only with the user's explicit yes, after the apply.
 
@@ -167,7 +171,7 @@ Run the snapshot again and show the final map. If anything is not where the plan
 
 Finish with what's left for the user: Terminal tabs to rename after visiting their desktop (`vd tab focus <id>` takes them there; then `vd tab rename`), duplicates, and `vd setup` for unconnected browsers.
 
-Always offer the undo: *"Not what you wanted? I can roll all of it back with `vd layout rollback`."* If the user says yes, preview with `vd layout rollback --dry-run --json`, then run `vd layout rollback --yes --json`. It undoes the latest apply, newest change first: windows and tabs go back, names and titles go back, and desktops the layout created are removed if they are empty. Things the user moved again since the apply stay put (`data.skipped` says so; `--force` overrides, only with the user's yes). Steps that can't be undone *yet* are in `data.blocked`, with the reason: a browser not connected, a Terminal window on another desktop, a created desktop that still has windows. Tell the user what to do; the journal then stays first in line, so `vd layout rollback <journal> --yes --json` later finishes it. `vd layout history` lists past applies.
+Always offer the undo: *"Not what you wanted? I can roll all of it back with `vd layout rollback`."* If the user says yes, preview with `vd layout rollback --dry-run --json`, then run `vd layout rollback --yes --json`. It undoes the latest apply, newest change first: windows and tabs go back, names and titles go back, and desktops the layout created are removed if they are empty. Things the user moved again since the apply stay put (`data.skipped` says so; `--force` overrides, only with the user's yes). Steps that can't be undone *yet* are in `data.blocked`, with the reason: a browser not connected, a Terminal window on another desktop, a created desktop that still has windows. Tell the user what to do; the journal then stays first in line, so `vd layout rollback <journal> --yes --json` later finishes it (steps already undone are skipped). If a blocked step can never work, `vd layout rollback <journal> --abandon --json` gives it up, only with the user's yes; it changes nothing on the desktops. `vd layout history` lists past applies.
 
 ## Command reference
 
@@ -176,7 +180,7 @@ Everything the skill needs, so there's no need to check `--help`. DESKTOP is a n
 | Purpose | Command |
 |---|---|
 | Layouts | `vd layout plan FILE [--json]` (read-only; `data.planId`) · `vd layout apply FILE --expect PLANID --yes --json` · `vd layout rollback [ID] --yes --json [--force]` · `vd layout history` · `vd layout save FILE` (current state as a layout file) |
-| Layout rules | windows: `0x…` handle, `proc:NAME`, `title:TEXT` · tabs: ids (`edge:1,edge:2`), `domain:`, `url:TEXT`, `url=EXACT-URL`, `title:`, `group:`, `window:0x…`, or `{ match: …, window: own }` · `from: N` (number, name or id) claims and renames an existing desktop |
+| Layout rules | windows: `0x…` handle, `proc:NAME`, `title:TEXT`, `proc:NAME&title:TEXT` (both) · tabs: ids (`edge:1,edge:2`), `domain:`, `url:TEXT`, `url=EXACT-URL`, `title:`, `group:`, `window:0x…`, or `{ match: …, window: own }` · `from: N` (number, name or id) claims and renames an existing desktop |
 | Desktops | `vd desktop list` · `create --name N` · `rename DESKTOP NAME` · `move DESKTOP POSITION` |
 | Windows | `vd window list [--desktop D]` · `show HANDLE` · `move HANDLE DESKTOP` |
 | Tabs | `vd tab list [SELECTOR] [--app edge\|firefox\|terminal] [--desktop D] [--group-by domain\|desktop\|window\|app\|group]` |

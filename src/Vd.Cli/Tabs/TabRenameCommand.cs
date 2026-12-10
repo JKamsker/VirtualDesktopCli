@@ -9,6 +9,9 @@ namespace Vd.Cli.Tabs;
 
 public sealed class TabRenameSettings : MutatingSettings
 {
+    /// <summary>Renaming goes through Terminal's UI Automation; no desktop or window moves.</summary>
+    public override bool ChangesShell => false;
+
     [CommandArgument(0, "<TAB>")]
     [Description("Windows Terminal tab to rename: " + TabSelector.Syntax)]
     public string Tab { get; set; } = string.Empty;

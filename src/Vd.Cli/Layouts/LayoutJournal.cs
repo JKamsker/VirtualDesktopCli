@@ -47,6 +47,16 @@ public sealed class LayoutJournalRecord
     /// <summary>Steps the last rollback attempt left for later, e.g. because the browser was not connected.</summary>
     public int RollbackBlocked { get; set; }
 
+    /// <summary>
+    /// Set by <c>layout rollback --abandon</c>: the steps not undone by then are given up, so a plain rollback no
+    /// longer picks this journal.
+    /// </summary>
+    public DateTimeOffset? AbandonedAt { get; set; }
+
+    /// <summary>Neither rolled back completely nor abandoned: a plain rollback still picks it.</summary>
+    [JsonIgnore]
+    public bool Open => RolledBackAt is null && AbandonedAt is null;
+
     [JsonIgnore]
     public int Done => Steps.Count(s => s.Status == LayoutJournalStep.DoneStatus);
 
@@ -64,7 +74,22 @@ public sealed class LayoutJournalStep
     public const string DoneStatus = "done";
     public const string FailedStatus = "failed";
 
+    /// <summary><see cref="Rollback"/>: a rollback undid it (or found nothing to undo), so a retry leaves it alone.</summary>
+    public const string UndoneRollback = "undone";
+
+    /// <summary><see cref="Rollback"/>: given up with <c>layout rollback --abandon</c>.</summary>
+    public const string AbandonedRollback = "abandoned";
+
     public string Kind { get; set; } = string.Empty;
+
+    /// <summary>
+    /// What rollback did with this step: null until it is undone, then <see cref="UndoneRollback"/> or
+    /// <see cref="AbandonedRollback"/>. A later rollback skips the step, so it never undoes again what the user re-did by hand.
+    /// </summary>
+    public string? Rollback { get; set; }
+
+    /// <summary>tab.move: the browser windows (<see cref="LayoutJournalTab.WindowId"/>) whose tabs a rollback took back already.</summary>
+    public List<int>? UndoneWindows { get; set; }
     public string Status { get; set; } = PendingStatus;
     public string? Error { get; set; }
 
@@ -209,11 +234,19 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
             : (id, 1);
     }
 
+    /// <summary>
+    /// Keeps the newest <see cref="Capacity"/> journals by the time they recorded, not by file name: ids are local
+    /// time, which jumps back an hour when daylight saving time ends or the time zone changes. A file that is not
+    /// a journal yet (an id just reserved) counts by when it was written.
+    /// </summary>
     private void Prune()
     {
         var files = System.IO.Directory.EnumerateFiles(Directory, "*.json")
-            .OrderByDescending(f => SortKey(Path.GetFileNameWithoutExtension(f)))
-            .Skip(Capacity);
+            .Select(f => (File: f, Time: RecordedTime(f)))
+            .OrderByDescending(f => f.Time)
+            .ThenByDescending(f => SortKey(Path.GetFileNameWithoutExtension(f.File)))
+            .Skip(Capacity)
+            .Select(f => f.File);
         foreach (var file in files)
         {
             try
@@ -223,6 +256,28 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
+        }
+    }
+
+    private static DateTimeOffset RecordedTime(string file)
+    {
+        try
+        {
+            if (new FileInfo(file).Length > 0
+                && JsonSerializer.Deserialize<LayoutJournalRecord>(File.ReadAllText(file), Options) is { Id.Length: > 0 } record)
+                return record.Time;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+
+        try
+        {
+            return File.GetLastWriteTimeUtc(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return DateTimeOffset.MinValue;
         }
     }
 

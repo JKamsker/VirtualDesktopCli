@@ -46,7 +46,10 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     /// <summary>The process id of the browser's vd host; a new one simulates a browser restart.</summary>
     public int HostProcessId { get; set; } = 4242;
 
-    public HostInfo Info => new(BridgeProtocol.Version, browser, "0.2.0", HostProcessId, "test-pipe", HostVersion, HostDirectory);
+    /// <summary>The browser process that owns this browser's windows (the shell's windows default to process 40).</summary>
+    public int BrowserProcessId { get; set; } = 40;
+
+    public HostInfo Info => new(BridgeProtocol.Version, browser, "0.2.0", HostProcessId, "test-pipe", HostVersion, HostDirectory, BrowserProcessId);
 
     /// <summary>The tab shows another page now, as a reused id after a browser restart does.</summary>
     public void Navigate(int tabId, string title, string url)
@@ -61,7 +64,7 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     public void AddWindow(int id, nint handle, int desktop, params (int Id, string Title, string Url)[] tabs)
     {
         _windows.Add(new FakeBrowserWindow(id, handle, tabs.Select(t => (t.Id, t.Title, t.Url)).ToList()));
-        shell.AddWindow(handle, WindowTitle(tabs[0].Title), ProcessName, desktop);
+        shell.AddWindow(handle, WindowTitle(tabs[0].Title), ProcessName, desktop, processId: BrowserProcessId);
     }
 
     public BrowserTabs List() => new(
@@ -81,7 +84,7 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
         {
             target = new FakeBrowserWindow(_nextWindowId++, _nextHandle++, []);
             _windows.Add(target);
-            shell.AddWindow(target.Handle, WindowTitle(moved[0].Title), ProcessName, shell.CurrentNumber);
+            shell.AddWindow(target.Handle, WindowTitle(moved[0].Title), ProcessName, shell.CurrentNumber, processId: BrowserProcessId);
         }
 
         target.Tabs.AddRange(moved);

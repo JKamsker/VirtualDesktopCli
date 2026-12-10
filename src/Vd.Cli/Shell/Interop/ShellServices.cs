@@ -40,7 +40,11 @@ internal sealed class ShellServices
     {
         var candidates = ShellVariants.Candidates(build, ubr);
         if (candidates.Count == 0)
-            ShellCompatibility.EnsureSupported();
+        {
+            throw CliException.Unsupported(
+                ShellVariants.UnsupportedReason(build) ?? $"Windows build {build} is not supported.",
+                $"vd supports Windows 10 1607 / Windows Server 2016 (build {ShellVariants.MinimumBuild}) and newer; see docs/windows-versions.md.");
+        }
 
         var shell = (IShellServiceProvider)CreateInstance(ShellGuids.ImmersiveShell);
         var failures = new List<string>();
@@ -59,6 +63,8 @@ internal sealed class ShellServices
                 failures.Add($"{variant.Id} ({variant.Releases})");
                 continue;
             }
+
+            ShellCompatibility.Connected = connected.Desktops.Capabilities;
 
             // The same on every variant.
             return new ShellServices(

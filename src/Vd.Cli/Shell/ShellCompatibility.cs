@@ -6,7 +6,8 @@ namespace Vd.Cli.Shell;
 /// <summary>
 /// The internal COM vtables change between Windows releases. vd knows the layouts from Windows 10 1607 /
 /// Windows Server 2016 (build 14393) on and picks one from the build and update revision (UBR); see
-/// <see cref="ShellVariants"/>. Builds newer than the newest known one use the newest layout.
+/// <see cref="ShellVariants"/>. Builds newer than the newest known one use the newest layout for reading; changes
+/// there need VD_ALLOW_UNKNOWN_BUILD=1.
 /// </summary>
 public static class ShellCompatibility
 {
@@ -28,6 +29,9 @@ public static class ShellCompatibility
     public static ShellVariant? CurrentVariant => OperatingSystem.IsWindows() ? ShellVariants.Select(CurrentBuild, CurrentUbr) : null;
 
     public static bool IsSupported => CurrentVariant is not null;
+
+    /// <summary>What vd actually connected to in this process (variant and features), for diagnostics; null until then.</summary>
+    public static ShellCapabilities? Connected { get; internal set; }
 
     /// <summary>Newer than any build vd was checked against; vd still tries the newest layout.</summary>
     public static bool IsNewerThanKnown => CurrentBuild > ShellVariants.NewestKnownBuild;

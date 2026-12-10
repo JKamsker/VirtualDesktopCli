@@ -212,4 +212,29 @@ public class TabUnitTests
     {
         public Spectre.Console.IAnsiConsole Create(bool stderr, bool noColor) => new TestConsole();
     }
+
+    [Theory]
+    [InlineData("title:")]
+    [InlineData("url:")]
+    [InlineData("url=")]
+    [InlineData("domain:")]
+    [InlineData("group: ")]
+    public void Tab_selector_rejects_a_prefix_with_nothing_after_it(string token)
+    {
+        Assert.Equal(ExitCodes.Usage, Assert.Throws<CliException>(() => TabSelector.Parse(token)).ExitCode);
+    }
+
+    [Theory]
+    [InlineData("edge:123", TabQueryKind.Id)]
+    [InlineData("terminal:0x1A2B:2", TabQueryKind.Id)]
+    [InlineData("terminal:6699:2", TabQueryKind.Id)]
+    [InlineData("edge://settings", TabQueryKind.Text)]
+    [InlineData("edge:beta", TabQueryKind.Text)]
+    [InlineData("chrome:12a", TabQueryKind.Text)]
+    [InlineData("terminal:0x1A2B", TabQueryKind.Text)]
+    [InlineData("terminal:main:2", TabQueryKind.Text)]
+    public void Only_a_number_or_the_terminal_form_after_an_app_is_a_tab_id(string token, TabQueryKind kind)
+    {
+        Assert.Equal(kind, TabSelector.Parse(token).Kind);
+    }
 }

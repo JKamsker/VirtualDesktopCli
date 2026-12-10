@@ -206,6 +206,7 @@ public sealed class SetupTests : IDisposable
         Assert.Equal([@"C:\Firefox\firefox.exe about:debugging#/runtime/this-firefox"], _cli.Setup.Launches);
         Assert.EndsWith(@"firefox\manifest.json", _cli.Setup.Clipboard);
         Assert.Contains("forgets it on restart", result.Stdout);
+        Assert.Contains("run 'vd setup firefox' again after each restart", result.Stdout);
     }
 
     [Fact]

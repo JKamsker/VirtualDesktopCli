@@ -93,7 +93,7 @@ internal sealed class CliHarness
                 config.ValidateExamples();
         });
 
-        var exitCode = app.Run(args);
+        var exitCode = app.Run(Program.HelpArgs(args));
         return new CliResult(exitCode, stdout.Output, stderr.Output);
     }
 

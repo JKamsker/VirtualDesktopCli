@@ -137,13 +137,13 @@ test("detects firefox from the user agent", () => {
 test("list returns windows, tabs and groups", async () => {
   const b = fakeBrowser();
   const w = b.addWindow([{ id: 1, title: "Jira", url: "https://x.atlassian.net/1", active: true }, { id: 2, title: "Docs", url: "https://learn.microsoft.com" }]);
-  b.addGroup(w.id, "BILL", "blue", [1]);
+  b.addGroup(w.id, "PROJ", "blue", [1]);
 
   const { result } = await b.call("list");
 
   assert.equal(result.windows.length, 1);
   assert.deepEqual(result.windows[0].tabs.map((t) => [t.id, t.title, t.active]), [[1, "Jira", true], [2, "Docs", false]]);
-  assert.equal(result.groups[0].title, "BILL");
+  assert.equal(result.groups[0].title, "PROJ");
   assert.equal(result.windows[0].tabs[0].groupId, result.groups[0].id);
 });
 

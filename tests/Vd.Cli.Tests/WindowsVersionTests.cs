@@ -344,4 +344,43 @@ public sealed class WindowsVersionTests : IDisposable
         Assert.Equal("unsupported", ex.Kind);
         Assert.Contains(build.ToString(System.Globalization.CultureInfo.InvariantCulture), ex.Message);
     }
+
+    [Fact]
+    public void Renaming_a_terminal_tab_on_a_build_newer_than_vd_knows_needs_no_opt_in_and_never_switches_desktops()
+    {
+        var cli = Cli(ShellVariants.I, ShellVariants.NewestKnownBuild + 100);
+        cli.Shell.AddWindow(0x6001, "PowerShell", "WindowsTerminal", 1);
+        cli.Terminal.Tabs[0x6001] = [new(0, "PowerShell", true)];
+        Environment.SetEnvironmentVariable(ShellVariants.AllowUnknownBuildVariable, null);
+
+        Assert.Equal(0, cli.Run("tab", "rename", "terminal:0x6001:1", "build").ExitCode);
+
+        Assert.Equal(["rename 0x6001 0 build"], cli.Terminal.Calls);
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    // Variant A lists windows with EnumWindows; this is its Alt+Tab filter.
+    [Theory]
+    [InlineData(true, true, 0, false, false, "Notepad", 0, true)]                         // a plain app window
+    [InlineData(false, true, 0, false, false, "Notepad", 0, false)]                       // invisible
+    [InlineData(true, false, 0, false, false, "Notepad", 0, false)]                       // untitled
+    [InlineData(true, true, 0, false, false, "Windows.UI.Core.CoreWindow", 0, false)]     // UWP content window
+    [InlineData(true, true, 0, false, false, "Windows.Internal.Shell.TabProxyWindow", 0, false)]
+    [InlineData(true, true, 0, false, false, "ApplicationFrameWindow", 1, false)]         // cloaked by the app (suspended)
+    [InlineData(true, true, 0, false, false, "Notepad", 4, false)]                        // cloaked with its owner
+    [InlineData(true, true, 0, false, false, "Notepad", 2, true)]                         // cloaked by the shell: another desktop
+    [InlineData(true, true, 0x00000080, false, false, "Palette", 0, false)]               // WS_EX_TOOLWINDOW
+    [InlineData(true, true, 0x08000000, false, false, "Osd", 0, false)]                   // WS_EX_NOACTIVATE
+    [InlineData(true, true, 0, true, true, "#32770", 0, false)]                           // a dialog over its visible owner
+    [InlineData(true, true, 0, true, false, "WindowsForms10.Window", 0, true)]            // main window under a hidden owner
+    [InlineData(true, true, 0x00040000, true, true, "#32770", 0, true)]                   // WS_EX_APPWINDOW wins over the owner
+    [InlineData(true, true, 0x00040080, false, false, "Palette", 0, true)]                // ... and over WS_EX_TOOLWINDOW
+    [InlineData(true, true, 0x00040000, false, false, "Notepad", 1, false)]               // but not over the app's cloak
+    public void The_public_window_list_follows_the_alt_tab_rules(
+        bool visible, bool titled, int exStyle, bool owned, bool ownerVisible, string className, int cloaked, bool listed)
+    {
+        var facts = new Vd.Cli.Shell.Interop.WindowCatalog.SwitcherFacts(visible, titled, exStyle, owned, ownerVisible, className, cloaked);
+
+        Assert.Equal(listed, Vd.Cli.Shell.Interop.WindowCatalog.IsSwitcherWindow(facts));
+    }
 }

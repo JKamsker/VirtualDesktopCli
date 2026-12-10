@@ -70,10 +70,9 @@ public sealed class TabRenameCommand(IVirtualDesktopShell shell, TabCatalog cata
             return ExitCodes.Success;
         }
 
-        // UI Automation can pull focus to the window; stay on the desktop the user is looking at.
-        var origin = shell.CurrentDesktopId();
+        // No desktop switch to undo: TerminalReach.Ensure made sure the window is on the current desktop (or on all of
+        // them), and this command changes nothing in the shell, so it also runs on a build vd does not know yet.
         terminal.Rename(tab.Window!.Handle, tab.Index, title);
-        shell.ReturnTo(origin);
 
         runtime.Done(result, title is null
             ? $"Removed the custom title of {TabFormat.Label(tab)}"

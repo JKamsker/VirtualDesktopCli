@@ -26,7 +26,7 @@ public class LayoutParserTests
                     window: own
                   - domain:claude.ai
             terminal:
-              - tab: terminal:0x40E0E:1
+              - tab: terminal:0x1A2B:1
                 title: devtools claude
             options:
               others: stay

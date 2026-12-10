@@ -4,13 +4,13 @@
 
 ## What it does
 
-1. **Look.** It takes a snapshot of all desktops, windows, browser tabs and Windows Terminal tabs (with [`scripts/snapshot.ps1`](../skills/organize-desktops/scripts/snapshot.ps1)). It can also read what generic Terminal tabs (`PowerShell`, `cmd`…) are doing: their folder and last command.
+1. **Look.** It takes a snapshot of all desktops, windows, browser tabs and Windows Terminal tabs (with [`scripts/snapshot.ps1`](../skills/organize-desktops/scripts/snapshot.ps1)). It can also read what generic Terminal tabs (`PowerShell`, `cmd`…) are doing: their folder and last command. That text ends up in the conversation and can include whatever was on screen (a token on a command line, say), so the skill mentions it, and asks first or skips it if you prefer.
 2. **Propose.** It groups things by project or topic and proposes named desktops, as an ASCII map plus a [layout file](layouts.md). It shows the numbered change list that `vd layout plan` makes of that file, and the assumptions it made. You can say how many desktops you want, and whether existing ones may be renamed or repurposed.
 3. **Apply.** After you accept or adjust the plan, it applies the layout file in one journaled step: it creates and names desktops, moves windows and tabs, and names generic Terminal tabs after what they do. Then it shows the result and offers `vd layout rollback` if you don't like it.
 
 ## Install
 
-1. Install a `vd` that has `vd layout` (see the [README](../README.md#install)). Until 0.2.0 stable ships, that's a prerelease build: `dotnet tool install -g VirtualDesktopCli --prerelease`, or `dotnet tool update -g VirtualDesktopCli --prerelease` if you have an older `vd`. The skill checks this first.
+1. Install `vd` 0.2.0 or newer, which has `vd layout` (see the [README](../README.md#install)): `dotnet tool install -g VirtualDesktopCli`, or `dotnet tool update -g VirtualDesktopCli` if you have an older `vd`. The skill checks this first.
 2. Optional: run `vd setup` so the skill can split browser tabs, not just move whole browser windows.
 3. Install the skill from the [JKamsker/Skills](https://github.com/JKamsker/Skills) marketplace. In Claude Code:
 
@@ -39,7 +39,7 @@ The skill follows these rules (they are spelled out in [SKILL.md](../skills/orga
 - **It applies exactly the plan you saw.** It runs `vd layout apply FILE --expect <plan id> --yes`. If anything changed in the meantime, `vd` refuses, and the skill shows you the new plan and asks again.
 - **Everything can be undone.** Every change is journaled, and `vd layout rollback` reverses it.
 - **It never deletes.** It never closes tabs or removes desktops unless you explicitly ask. Duplicates are pointed out, not closed.
-- **It leaves its own terminal alone**, so the conversation doesn't vanish to another desktop. Pinned windows stay where they are.
+- **It leaves the window hosting it alone** (its terminal, or an agent app like Claude, Codex or Cursor), so the conversation doesn't vanish to another desktop. Pinned windows stay where they are.
 - **It doesn't switch desktops on its own.**
 - **It stays inside what your Windows can do.** It reads `vd doctor --json` first. Without desktop names (Windows 10 before 2004) it only places things onto the desktops you have; without reordering it never asks for a new order.
 - Layout files go in a scratch folder, never in your project.

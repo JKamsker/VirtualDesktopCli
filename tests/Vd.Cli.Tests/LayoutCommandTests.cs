@@ -23,7 +23,7 @@ public sealed class LayoutCommandTests : IDisposable
         var cli = new CliHarness { CanPrompt = canPrompt };
         var edge = cli.Bridge.AddBrowser("edge");
         edge.AddWindow(1, 0x5001, 1,
-            (11, "BILL-316 Receipt - Jira", "https://northwind.atlassian.net/browse/BILL-316"),
+            (11, "PROJ-101 Export settings - Jira", "https://northwind.atlassian.net/browse/PROJ-101"),
             (12, "PR #89", "https://github.com/x/orion/pull/89"),
             (13, "Docs", "https://www.learn.microsoft.com/dotnet"));
         edge.AddWindow(2, 0x5002, 2,
@@ -671,6 +671,49 @@ public sealed class LayoutCommandTests : IDisposable
     }
 
     [Fact]
+    public void Save_never_writes_a_bare_proc_rule_for_host_processes()
+    {
+        var cli = new CliHarness();
+        cli.Shell.AddWindow(0x840, "Settings", "ApplicationFrameHost", 3);   // every Store app runs in ApplicationFrameHost
+        cli.Shell.AddWindow(0x841, "Calculator", "ApplicationFrameHost", 3);
+        cli.Shell.AddWindow(0x842, "Minecraft Launcher", "javaw", 2);
+        var path = Path.Combine(_folder, "hosts.vd.yaml");
+
+        Assert.Equal(0, cli.Run("layout", "save", path).ExitCode);
+
+        var rules = Rules(path);
+        Assert.DoesNotContain("proc:ApplicationFrameHost", rules);
+        Assert.DoesNotContain("proc:javaw", rules);
+        Assert.Contains("proc:ApplicationFrameHost&title:Settings", rules);
+        Assert.Contains("proc:ApplicationFrameHost&title:Calculator", rules);
+        Assert.Contains("proc:javaw&title:Minecraft Launcher", rules);
+        Assert.Contains("proc:olk", rules); // ordinary apps still save as the whole app
+        Assert.Equal(0, cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("changes").GetArrayLength());
+    }
+
+    [Fact]
+    public void Save_says_an_unconnected_browser_is_saved_by_app_only_when_it_wrote_that_rule()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x7001, "Something - Mozilla Firefox", "firefox", 1);
+        var together = Path.Combine(_folder, "together.vd.yaml");
+
+        var notes = cli.Run("layout", "save", together, "--json").Json().GetProperty("data").GetProperty("notes").EnumerateArray()
+            .Select(n => n.GetProperty("message").GetString()!).ToList();
+        Assert.Contains("proc:firefox", Rules(together));
+        Assert.Contains(notes, n => n.StartsWith("Firefox is not connected", StringComparison.Ordinal) && n.Contains("only by app"));
+
+        cli.Shell.AddWindow(0x7002, "Other - Mozilla Firefox", "firefox", 2); // spread over two desktops: no rule at all
+        var spread = Path.Combine(_folder, "spread.vd.yaml");
+        notes = cli.Run("layout", "save", spread, "--json").Json().GetProperty("data").GetProperty("notes").EnumerateArray()
+            .Select(n => n.GetProperty("message").GetString()!).ToList();
+        Assert.DoesNotContain(Rules(spread), r => r.Contains("firefox", StringComparison.OrdinalIgnoreCase));
+        var note = Assert.Single(notes, n => n.StartsWith("Firefox is not connected", StringComparison.Ordinal));
+        Assert.DoesNotContain("only by app", note);
+        Assert.Contains("vd setup firefox", note);
+    }
+
+    [Fact]
     public void Save_quotes_and_disambiguates_desktop_names_so_the_file_reads_back()
     {
         var cli = new CliHarness();
@@ -1183,6 +1226,24 @@ public sealed class LayoutCommandTests : IDisposable
         var next = cli.Run("layout", "rollback", "--yes", "--json");
         Assert.Equal("20261210-000001", next.Json().GetProperty("data").GetProperty("journal").GetString());
         Assert.Equal(4, cli.Shell.GetDesktops().Count);
+    }
+
+    [Fact]
+    public void Abandon_counts_only_the_changes_the_apply_made()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.Refusing.Add(0x100);
+        var apply = cli.Run("layout", "apply", Write(Sorting), "--yes", "--json").Json().GetProperty("data");
+        var journalId = apply.GetProperty("journal").GetString()!;
+        var applied = cli.Journal.Get(journalId).Done;
+
+        var abandon = cli.Run("layout", "rollback", journalId, "--abandon", "--json");
+
+        Assert.Equal(0, abandon.ExitCode);
+        var abandoned = abandon.Json().GetProperty("data").GetProperty("abandoned").EnumerateArray().ToList();
+        Assert.Equal(applied, abandoned.Count);
+        Assert.DoesNotContain(abandoned, s => s.GetProperty("text").GetString()!.Contains("0x100", StringComparison.Ordinal)); // it failed: nothing to give up
+        Assert.All(cli.Journal.Get(journalId).Steps, s => Assert.NotNull(s.Rollback)); // the failed one is settled too
     }
 
     [Fact]

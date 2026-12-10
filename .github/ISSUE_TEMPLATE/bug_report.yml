@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in vd doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The virtual desktop API is undocumented and differs between Windows builds, so the output of `vd doctor --json` is the most useful thing you can include.
+        Please check it for anything private (window titles, folder names) before posting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The command you ran, what you expected, and what happened instead.
+      placeholder: |
+        vd window move proc:notepad 2
+        expected: the window moves to desktop 2
+        actual: error "..."
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `vd doctor --json`
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: verbose
+    attributes:
+      label: Output of the failing command with `--verbose` (optional)
+      description: Diagnostic logs live in `%LOCALAPPDATA%\vd\logs`.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: vd version
+      description: Output of `vd --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Desktops / windows
+        - Browser tabs / vd setup
+        - Windows Terminal tabs
+        - Layouts (plan / apply / rollback)
+        - organize-desktops skill
+        - Install / packaging
+        - Other
+    validations:
+      required: true

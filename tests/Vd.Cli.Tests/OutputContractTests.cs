@@ -24,6 +24,39 @@ public class OutputContractTests
         Assert.Contains("Destructive", result.Stdout);
     }
 
+    [Theory]
+    [InlineData("desktop", "--help", "--no-color")]   // used to run the default command (desktop list)
+    [InlineData("desktop", "-h", "--json")]
+    [InlineData("desktop", "--no-color", "--help")]
+    [InlineData("layout", "--help", "--no-color")]    // used to fail: unknown option on a branch without a default
+    [InlineData("layout", "--no-color", "--help", "--verbose")]
+    [InlineData("layout", "--output", "json", "--help")]
+    [InlineData("window", "move", "--help", "--quiet")]
+    public void Help_wins_over_global_flags_wherever_they_are(params string[] args)
+    {
+        var cli = new CliHarness();
+
+        var result = cli.Run(args);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.Stderr);
+        Assert.Contains($"vd {string.Join(' ', args.TakeWhile(a => !a.StartsWith('-')))} ", result.Stdout); // the usage line
+        Assert.DoesNotContain("\"ok\"", result.Stdout);
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Help_args_leave_other_command_lines_alone()
+    {
+        string[] plain = ["window", "move", "active", "2", "--no-color", "--json"];
+        Assert.Same(plain, Program.HelpArgs(plain));
+
+        string[] afterDashes = ["window", "list", "--", "--help"]; // after '--' it is no flag
+        Assert.Same(afterDashes, Program.HelpArgs(afterDashes));
+
+        Assert.Equal(["layout", "plan", "--help"], Program.HelpArgs(["layout", "--json", "plan", "--help", "x.yaml"]));
+    }
+
     [Fact]
     public void Desktop_list_defaults_to_a_human_table_not_json()
     {

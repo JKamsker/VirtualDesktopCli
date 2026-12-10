@@ -235,7 +235,8 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
             _ => (opened
                     ? $"In the about:debugging page that opened: click 'Load Temporary Add-on…' and paste the path from your clipboard ({Path.Combine(folder, "manifest.json")})."
                     : $"Open {target.ExtensionsPage}, click 'Load Temporary Add-on…' and pick {Path.Combine(folder, "manifest.json")}.")
-                + $" Firefox forgets it on restart; for a permanent install use {BrowserSetup.SignedAddOnFile} from {BrowserSetup.ReleasesUrl}.",
+                + $" Firefox forgets it on restart, so run 'vd setup firefox' again after each restart."
+                + $" A release that ships a Mozilla-signed {BrowserSetup.SignedAddOnFile} ({BrowserSetup.ReleasesUrl}) installs for good.",
         };
     }
 

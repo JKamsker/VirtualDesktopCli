@@ -50,7 +50,7 @@ A few details the tree leaves out:
 - `tab show --content` prints the last lines of a Windows Terminal tab. `--lines` sets how many (default 15).
 - `tab rename --clear` gives a Terminal tab's title back to the shell.
 - `setup` takes `edge`, `chrome`, `brave` or `firefox`; with none it connects every installed browser. See [tabs.md](tabs.md#setup).
-- The layout commands need a `0.2.0-ci.*` prerelease build (`--prerelease`) or 0.2.0 stable. See [layouts.md](layouts.md).
+- The layout commands need vd 0.2.0 or newer. See [layouts.md](layouts.md).
 - `layout rollback --abandon` gives up on the steps of a journal that can't be undone. See [layouts.md](layouts.md#journal-and-rollback).
 
 ## Selectors

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://github.com/JKamsker/VirtualDesktopCli/tree/main/docs
+    about: Commands, tabs, layouts, scripting and supported Windows versions.

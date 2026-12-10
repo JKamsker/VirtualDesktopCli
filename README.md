@@ -13,21 +13,21 @@ Too many windows and tabs on one desktop? `vd` lets you sort them into named des
 
 ```text
 > vd desktop list
-      #   Name      Windows   Id
-───────────────────────────────────────
-  *   1   Main           12   3ccfff2a
-      2   Mail            3   9e60bd71
-      3   Orion             4   f47bf3f3
+      #   Name    Windows   Id
+────────────────────────────────────
+  *   1   Main         12   1a2b3c4d
+      2   Mail          3   5e6f7a8b
+      3   Orion         4   9c0d1e2f
 
 > vd window move proc:rider64 Orion
-Moved 0x5D0A12 rider64 'orion-billing – JetBrains Rider' to desktop 3 'Orion'
+Moved 0x1A2B3C rider64 'orion-billing – JetBrains Rider' to desktop 3 'Orion'
 
 > vd tab move domain:atlassian.net Orion --all
 Moved 3 tabs to desktop 3 'Orion':
-  Edge: 3 tabs into a new window 0x7A0C2
-    edge:1128594230 'PROJ-603 Receipt export - Jira'
-    edge:1128594231 'OPS-65 Retry failed uploads - Jira'
-    edge:1128594240 'BILL-316 Sandbox certificates - Jira'
+  Edge: 3 tabs into a new window 0x4D5E6F
+    edge:101 'PROJ-101 Export settings page - Jira'
+    edge:102 'PROJ-102 Dark mode toggle - Jira'
+    edge:103 'PROJ-103 Update onboarding copy - Jira'
 
 > vd layout apply work.vd.yaml --yes
 Applied 4 of 4 changes from work.vd.yaml. Undo with 'vd layout rollback' (journal 20261210-101500).
@@ -36,12 +36,12 @@ Applied 4 of 4 changes from work.vd.yaml. Undo with 'vd layout rollback' (journa
 ## Install
 
 ```powershell
-dotnet tool install -g VirtualDesktopCli --prerelease     # puts `vd` on your PATH
+dotnet tool install -g VirtualDesktopCli     # puts `vd` on your PATH
 ```
 
-The features below are in the prerelease builds until 0.2.0. To update later, run `dotnet tool update -g VirtualDesktopCli --prerelease`.
+To update later, run `dotnet tool update -g VirtualDesktopCli`. For the latest build from `main`, add `--prerelease`.
 
-No .NET? Tagged releases come with a standalone `vd-<version>-win-x64.zip` (and `win-arm64`): unzip it anywhere and run `vd.exe`. The current release predates them; the next one on the [releases](https://github.com/JKamsker/VirtualDesktopCli/releases) page will include them.
+No .NET? Every tagged release comes with a standalone `vd-<version>-win-x64.zip` (and `win-arm64`) on the [releases page](https://github.com/JKamsker/VirtualDesktopCli/releases/latest): unzip it anywhere and run `vd.exe`.
 
 Then run `vd doctor` to check that your machine is supported.
 
@@ -68,7 +68,7 @@ vd window move active Work --follow
 vd window move proc:code Work --all          # all VS Code windows
 ```
 
-**4. Look at your tabs.** Windows Terminal tabs work right away. Browsers need a one-time `vd setup` (see below).
+**4. Look at your tabs.** Windows Terminal tabs work right away. Browsers need `vd setup` first (see below).
 
 ```powershell
 vd tab list
@@ -89,7 +89,7 @@ Every command has `--help`, and every command that changes desktops, windows or 
 
 ## Browser tabs
 
-To see and move browser tabs, `vd` needs a small browser extension. Run this once:
+To see and move browser tabs, `vd` needs a small browser extension:
 
 ```powershell
 vd setup                                     # every installed browser; or: vd setup edge firefox
@@ -97,9 +97,18 @@ vd setup                                     # every installed browser; or: vd s
 
 It registers `vd` with each browser and walks you through adding the extension (browsers never let a program do that silently). Run it again after you update `vd`. The extension talks only to `vd` on your machine. Details: [docs/tabs.md](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/tabs.md).
 
+For Edge, Chrome and Brave this is a one-time step. Firefox keeps only add-ons that Mozilla has signed. Until a release ships a signed build (0.2.0 doesn't), `vd setup firefox` adds the extension as a temporary add-on: Firefox removes it when it restarts, so run `vd setup firefox` again after each restart.
+
 ## Use it from an AI agent
 
-The [organize-desktops](https://github.com/JKamsker/VirtualDesktopCli/blob/main/skills/organize-desktops/SKILL.md) skill lets Claude tidy up your desktops for you. It looks at everything that's open, proposes named desktops as a map and a layout file, and changes nothing until you say yes. Afterwards it offers a one-command rollback. Copy the folder to `~/.claude/skills/` and ask Claude to "sort my desktops". Details: [docs/agent-skill.md](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/agent-skill.md).
+The [organize-desktops](https://github.com/JKamsker/VirtualDesktopCli/blob/main/skills/organize-desktops/SKILL.md) skill lets Claude tidy up your desktops for you. It looks at everything that's open, proposes named desktops as a map and a layout file, and changes nothing until you say yes. Afterwards it offers a one-command rollback. Install it from the [JKamsker/Skills](https://github.com/JKamsker/Skills) marketplace in Claude Code:
+
+```text
+/plugin marketplace add JKamsker/Skills
+/plugin install organize-desktops@jkamsker-skills
+```
+
+Then ask Claude to "sort my desktops". Details, including Codex and other agents: [docs/agent-skill.md](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/agent-skill.md).
 
 ## Learn more
 

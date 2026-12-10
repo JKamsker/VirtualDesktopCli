@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # all tags and history (for the version: `git tag --merged HEAD`; and the docs-only check)
+          fetch-depth: 0   # all tags and history (for the version: every v* tag; and the docs-only check)
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -86,10 +86,15 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # v1.2.3 tag -> 1.2.3. Push to main -> <base>-ci.<run number>, where base is the largest of
-          # the csproj <Version>, the patch after the latest stable tag (v1.2.3 -> 1.2.4) and the core of
-          # the latest prerelease tag (v1.3.0-beta.1 -> 1.3.0, so 1.3.0-ci.N sorts above that beta).
-          # Only tags merged into HEAD count, so a tag on another branch never moves main's version.
+          # v1.2.3 tag -> 1.2.3. Push to main -> <base>-ci.<run number>, where base is the largest of the
+          # csproj <Version> and, for every v* tag:
+          #   - a release v1.2.3                        -> 1.2.4 (the next patch);
+          #   - a prerelease whose label sorts below ci -> its core: v1.3.0-beta.1 -> 1.3.0, and 1.3.0-ci.N
+          #     sorts above that beta (alpha, beta, numbers; NuGet compares labels ignoring case);
+          #   - a prerelease whose label sorts at or above ci (rc, preview) -> the next patch:
+          #     v1.3.0-rc.1 -> 1.3.1, because 1.3.0-ci.N would sort below that rc.
+          # Tags on every branch count, not only those merged into main: nuget.org sorts all versions of the
+          # package together, so a main build must never sort below anything already published.
           # Pull requests keep the csproj version. Only plain versions are accepted, because the value
           # ends up in command lines and file names.
           $version = ''
@@ -99,24 +104,19 @@ jobs:
             $csproj = ([xml](Get-Content src/Vd.Cli/Vd.Cli.csproj -Raw)).Project.PropertyGroup.Version |
               Where-Object { $_ } | Select-Object -First 1
             if ($csproj -notmatch '^\d+\.\d+\.\d+$') { throw "csproj <Version> '$csproj' is not like 1.2.3." }
-            $base = [version]$csproj
-            $tags = @(git tag --list 'v*' --merged HEAD)
-            if ($LASTEXITCODE -ne 0) { throw 'git tag --merged HEAD failed; the version needs the tags.' }
-            $stable = $null; $preCore = $null
+            $tags = @(git tag --list 'v*')
+            if ($LASTEXITCODE -ne 0) { throw 'git tag --list failed; the version needs the tags.' }
+            $base = [version]$csproj; $reason = "csproj $csproj"
             foreach ($tag in $tags) {
-              if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') { continue }
+              if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$') { continue }
               $core = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-              if ($Matches[4]) { if (-not $preCore -or $core -gt $preCore) { $preCore = $core } }
-              elseif (-not $stable -or $core -gt $stable) { $stable = $core }
+              $first = if ($Matches[4]) { $Matches[4].Split('.')[0] } else { $null }
+              $belowCi = $first -and ($first -match '^\d+$' -or [string]::Compare($first, 'ci', [StringComparison]::OrdinalIgnoreCase) -lt 0)
+              $candidate = if ($belowCi) { $core } else { [version]::new($core.Major, $core.Minor, $core.Build + 1) }
+              if ($candidate -gt $base) { $base = $candidate; $reason = "tag $tag" }
             }
-            if ($stable) {
-              $next = [version]::new($stable.Major, $stable.Minor, $stable.Build + 1)
-              if ($next -gt $base) { $base = $next }
-            }
-            if ($preCore -and $preCore -gt $base) { $base = $preCore }
             $version = "$base-ci.$([int]$env:RUN_NUMBER)"
-            Write-Host ("csproj $csproj, latest stable tag $(if ($stable) { "v$stable" } else { 'none' }), " +
-              "latest prerelease tag core $(if ($preCore) { "$preCore" } else { 'none' }) -> $version")
+            Write-Host "Base $base (from $reason) -> $version"
           }
           if ($version) {
             if (-not ($version -match '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')) {
@@ -284,8 +284,27 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
 
+      # A main build skips a version nuget.org already has (a re-run of the same run number). A tag does not: a
+      # re-pushed or moved tag would otherwise end green without publishing what it now points to.
       - name: Push to nuget.org
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF_TYPE" != "tag" ]]; then
+            dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+            exit 0
+          fi
+          version="${REF_NAME#v}"
+          lower=$(tr '[:upper:]' '[:lower:]' <<< "$version")
+          # nuget.org's version list; a 404 means the package (or the network) is not there, and the push below decides.
+          if curl -fsSL https://api.nuget.org/v3-flatcontainer/virtualdesktopcli/index.json \
+              | jq -e --arg v "$lower" '.versions | index($v) != null' > /dev/null 2>&1; then
+            echo "::error::VirtualDesktopCli $version is already on nuget.org, so tag $REF_NAME cannot publish it again (nuget.org never replaces a version). Never move a published tag: tag the fix as the next version instead. If only the GitHub release failed, re-run just the failed jobs."
+            exit 1
+          fi
+          dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
 
   # GitHub releases are for tags only; main builds stay workflow artifacts.
   release:
@@ -318,8 +337,15 @@ jobs:
 
           - `vd-tabs-chromium.zip` — Edge, Chrome, Brave: unzip, then *Load unpacked* (Developer mode), or let `vd setup` guide you.
           - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (stable releases only, when signing is configured).
-          - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`.
+          - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`. Without the signed `.xpi`, `vd setup firefox` loads it as a temporary add-on, which Firefox removes when it restarts.
           EOF
+          # A re-run (after the release was created, say an asset upload failed) finds the release already there:
+          # upload the assets again, replacing any of the same name, instead of failing on create.
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG exists already; uploading its assets again."
+            gh release upload "$TAG" artifacts/* --repo "$REPO" --clobber
+            exit 0
+          fi
           # v1.2.3-beta.1 style tags become pre-releases.
           prerelease=$([[ "$TAG" == *-* ]] && echo "--prerelease" || true)
           gh release create "$TAG" artifacts/* --repo "$REPO" \

@@ -136,11 +136,17 @@ try {
     Assert ((@(Desktops) | Where-Object isCurrent).id -eq "$($origin.id)") 'the user stays on the original desktop'
 
     Step 'window pin / unpin'
-    $null = Vd @('window', 'pin', $handle)
-    $pinned = Window $handle
-    Assert ($pinned.pinned -and $pinned.onAllDesktops) 'window is pinned to all desktops'
-    $null = Vd @('window', 'unpin', $handle)
-    Assert (-not (Window $handle).pinned) 'window is unpinned'
+    if ($caps.windowViews -ne $false) {
+        $null = Vd @('window', 'pin', $handle)
+        $pinned = Window $handle
+        Assert ($pinned.pinned -and $pinned.onAllDesktops) 'window is pinned to all desktops'
+        $null = Vd @('window', 'unpin', $handle)
+        Assert (-not (Window $handle).pinned) 'window is unpinned'
+    } else {
+        # Windows 10 1607 to 1709 (variant A): pinning needs the window views vd does not call there.
+        $unsupported = Vd @('window', 'pin', $handle) -Expect 6
+        Assert ($unsupported.error.kind -eq 'unsupported') 'pinning is unsupported without window views'
+    }
 
     Step 'desktop remove'
     $null = Vd @('window', 'move', $handle, $id)

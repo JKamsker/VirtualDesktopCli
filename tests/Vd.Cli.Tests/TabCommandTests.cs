@@ -14,7 +14,7 @@ public class TabCommandTests
         var cli = new CliHarness();
         var edge = cli.Bridge.AddBrowser("edge");
         edge.AddWindow(1, 0x5001, 1,
-            (11, "BILL-316 Receipt - Jira", "https://northwind.atlassian.net/browse/BILL-316"),
+            (11, "PROJ-101 Export settings - Jira", "https://northwind.atlassian.net/browse/PROJ-101"),
             (12, "PR #89", "https://github.com/x/orion/pull/89"),
             (13, "Docs", "https://www.learn.microsoft.com/dotnet"));
         edge.AddWindow(2, 0x5002, 2,

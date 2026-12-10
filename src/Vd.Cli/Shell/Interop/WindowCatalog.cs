@@ -9,6 +9,9 @@ internal static class WindowCatalog
     // Alt+Tab shows browser tabs as separate entries via proxy windows; they are not movable windows.
     private const string TabProxyClass = "Windows.Internal.Shell.TabProxyWindow";
 
+    // A UWP app's content window; its ApplicationFrameWindow (ApplicationFrameHost) is what Alt+Tab shows and moves.
+    private const string CoreWindowClass = "Windows.UI.Core.CoreWindow";
+
     public static List<WindowInfo> Enumerate(ShellServices shell, IReadOnlyList<DesktopInfo> desktops)
     {
         var byId = desktops.ToDictionary(d => d.Id);
@@ -113,18 +116,54 @@ internal static class WindowCatalog
             isAppPinned);
     }
 
-    /// <summary>Roughly what Alt+Tab shows: visible, titled, unowned (or app) windows that are no tool windows.</summary>
     private static bool IsSwitcherWindow(IntPtr hwnd)
     {
+        // Cheap checks first: most top-level windows are invisible or untitled.
         if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.GetWindowTextLength(hwnd) == 0)
             return false;
 
-        var exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
-        var appWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
-        if (!appWindow && ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0 || NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero))
+        var owner = NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER);
+        return IsSwitcherWindow(new SwitcherFacts(
+            Visible: true,
+            Titled: true,
+            ExStyle: NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE),
+            Owned: owner != IntPtr.Zero,
+            OwnerVisible: owner != IntPtr.Zero && NativeMethods.IsWindowVisible(owner),
+            ClassName: NativeMethods.GetWindowClass(hwnd),
+            Cloaked: NativeMethods.GetCloaked(hwnd)));
+    }
+
+    /// <summary>What <see cref="IsSwitcherWindow(SwitcherFacts)"/> needs to know about a top-level window.</summary>
+    /// <param name="Cloaked">The DWMWA_CLOAKED flags (DWM_CLOAKED_APP 1, SHELL 2, INHERITED 4).</param>
+    internal readonly record struct SwitcherFacts(bool Visible, bool Titled, int ExStyle, bool Owned, bool OwnerVisible, string ClassName, int Cloaked);
+
+    /// <summary>
+    /// Roughly what Alt+Tab shows, best effort (the shell's real rules are undocumented):
+    /// <list type="bullet">
+    /// <item>visible and titled;</item>
+    /// <item>not a browser tab proxy or a UWP <c>Windows.UI.Core.CoreWindow</c> (its ApplicationFrameWindow is the entry);</item>
+    /// <item>not cloaked by its app or inherited from its owner (suspended UWP apps, hidden frames). Cloaked by the
+    /// shell (DWM_CLOAKED_SHELL) is what windows on other desktops are, so those stay;</item>
+    /// <item><c>WS_EX_APPWINDOW</c> always counts; otherwise no tool window, no <c>WS_EX_NOACTIVATE</c> window, and no
+    /// window owned by a visible window (dialogs). An owned window whose owner is hidden, as with a WinForms or Java
+    /// main window under a hidden parking window, counts.</item>
+    /// </list>
+    /// </summary>
+    internal static bool IsSwitcherWindow(SwitcherFacts window)
+    {
+        if (!window.Visible || !window.Titled || window.ClassName is TabProxyClass or CoreWindowClass)
             return false;
 
-        return NativeMethods.GetWindowClass(hwnd) != TabProxyClass;
+        if ((window.Cloaked & (NativeMethods.DWM_CLOAKED_APP | NativeMethods.DWM_CLOAKED_INHERITED)) != 0)
+            return false;
+
+        if ((window.ExStyle & NativeMethods.WS_EX_APPWINDOW) != 0)
+            return true;
+
+        if ((window.ExStyle & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE)) != 0)
+            return false;
+
+        return !(window.Owned && window.OwnerVisible);
     }
 
     /// <summary>

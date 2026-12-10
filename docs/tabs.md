@@ -9,7 +9,7 @@ Windows can only move whole windows between desktops. To move a tab, `vd` asks t
 | App | How vd sees tabs | list | move | focus | close | rename |
 |---|---|---|---|---|---|---|
 | Edge, Chrome, Brave | the *vd tabs bridge* extension | yes | yes | yes | yes | – |
-| Firefox | the same extension, signed for Firefox | yes | yes | yes | yes | – |
+| Firefox | the same extension (a temporary add-on until a signed build ships, see [Setup](#setup)) | yes | yes | yes | yes | – |
 | Windows Terminal | UI Automation (no setup) | yes | whole window only | yes | – | yes |
 
 `vd tab list --app` also knows `opera` and `vivaldi`, but `vd setup` does not connect those browsers.
@@ -36,7 +36,7 @@ Terminal tabs need no setup. Terminal does have a few limits:
 
 ## Setup
 
-Browsers need the *vd tabs bridge* extension. Run this once per browser:
+Browsers need the *vd tabs bridge* extension. Run this once per browser (for Firefox, see the note below the table):
 
 ```powershell
 vd setup                # every installed browser
@@ -49,8 +49,10 @@ Browsers never let a program install an extension silently, so `vd setup` asks e
 |---|---|---|
 | Edge, Chrome (store listing) | Registers the store extension, so the browser offers it, and opens the store page | Click *Get* / accept |
 | Edge, Chrome, Brave (no listing yet) | Copies the extension folder path to the clipboard. Browsers refuse to open `edge://extensions` for other programs | Open `edge://extensions` (or `chrome://extensions`, `brave://extensions`), turn on *Developer mode*, click *Load unpacked*, paste |
-| Firefox (signed release) | Opens the bundled `vd-tabs-firefox.xpi` in Firefox | Click *Add* |
-| Firefox (unsigned dev build) | Opens `about:debugging` with the manifest path in the clipboard | *Load Temporary Add-on*, paste. Lasts until Firefox restarts |
+| Firefox (release with a signed `.xpi`) | Opens the bundled `vd-tabs-firefox.xpi` in Firefox | Click *Add* |
+| Firefox (no signed `.xpi`, including 0.2.0) | Opens `about:debugging` with the manifest path in the clipboard | *Load Temporary Add-on*, paste. Lasts until Firefox restarts |
+
+**Firefox today:** Firefox keeps only add-ons signed by Mozilla, and no release has a signed `.xpi` yet (0.2.0 included). So Firefox gets a temporary add-on, which it removes on every restart: run `vd setup firefox` again after each Firefox restart. Edge, Chrome and Brave keep the extension, so for them setup is one-time. Releases sign the add-on once the repository has addons.mozilla.org API keys: a maintainer adds the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` secrets, and the next stable tag ships a signed `vd-tabs-firefox.xpi` (see [development.md](development.md#stable-releases)).
 
 The extension is not listed in the Edge or Chrome stores yet, so today Edge, Chrome and Brave use the *Load unpacked* route. The store route turns on once it is listed: set `BrowserSetup.EdgeStoreId` / `ChromeStoreId` to the store-assigned ids. The native host then accepts those ids alongside the unpacked one.
 

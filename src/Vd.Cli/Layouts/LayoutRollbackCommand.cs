@@ -147,9 +147,11 @@ public sealed class LayoutRollbackCommand(
     /// </summary>
     private int Abandon(LayoutJournalRecord record, bool dryRun)
     {
+        // Every unsettled step is given up, but only the ones the apply made (or may have made, if it was interrupted)
+        // are reported: a change that failed during the apply left nothing behind to abandon.
         var left = record.Steps
             .Select((step, index) => (Step: step, Number: index + 1))
-            .Where(s => s.Step.Rollback is null)
+            .Where(s => s.Step.Rollback is null && s.Step.Status != LayoutJournalStep.FailedStatus)
             .Reverse()
             .Select(s => new UndoView(s.Number, s.Step.Kind, s.Step.Text, LayoutJournalStep.AbandonedRollback, null))
             .ToList();

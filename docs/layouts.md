@@ -1,6 +1,6 @@
 # Layouts
 
-A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save` and `history` commands. For the basics, see the [README](../README.md). The layout commands need a `0.2.0-ci.*` prerelease build (`dotnet tool update -g VirtualDesktopCli --prerelease`) or 0.2.0 stable.
+A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save` and `history` commands. For the basics, see the [README](../README.md). The layout commands need vd 0.2.0 or newer.
 
 The quickest way to get a valid file is to save what you have now and edit it:
 
@@ -30,7 +30,7 @@ desktops:                       # listed order = target order (only enforced wit
         window: own             # these tabs get a browser window of their own
       - domain:claude.ai        # short for { match: domain:claude.ai, window: any }
 terminal:                       # Windows Terminal tab titles
-  - tab: terminal:0x40E0E:1
+  - tab: terminal:0x1A2B:1
     title: devtools claude
 options:
   others: stay                  # or a desktop name: every window no rule matched goes there
@@ -57,8 +57,8 @@ A plan looks like this:
 ```text
 Changes (3) for work.vd.yaml (5 already in place)
   1. create desktop 'Orion'
-  2. move tabs edge:1128594065,edge:1128594106 (2 tabs, own window) → Orion
-  3. move window 0x5D0A12 rider64 'orion-billing – JetBrains Rider' → Orion
+  2. move tabs edge:221,edge:222 (2 tabs, own window) → Orion
+  3. move window 0x1A2B3C rider64 'orion-billing – JetBrains Rider' → Orion
 Plan id: 3f9a1c07b2
 ```
 
@@ -125,7 +125,7 @@ In a terminal, `rollback` lists what it would undo before it asks.
 `vd layout save FILE` writes the current state as a layout file: YAML, or JSON when the name ends in `.json`. It writes one entry per desktop, and only rules that last.
 
 - Desktops are saved by name. Unnamed ones, and ones whose name another desktop shares, are also saved by id (`from: <GUID>`).
-- Windows become `proc:NAME` when all of an app's windows share a desktop. Otherwise they become a title rule scoped to the app, like `proc:explorer&title:Cloud`, with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped. Because of the `proc:` part, a saved Explorer folder title can't catch a browser or Terminal window whose tab title has the same word.
+- Windows become `proc:NAME` when all of an app's windows share a desktop. Processes that host other apps' windows (`ApplicationFrameHost` for every Store app, `dllhost`, `rundll32`, `java`/`javaw`, `python`/`pythonw`, `node`, `electron`, `mmc`, `conhost`…) never get a bare `proc:` rule, since it would catch whatever they host next. Otherwise, and for those, they become a title rule scoped to the app, like `proc:explorer&title:Cloud`, with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped. Because of the `proc:` part, a saved Explorer folder title can't catch a browser or Terminal window whose tab title has the same word.
 - Browser tabs become `url=<exact URL>`, or `url:` without the query string when that still matches only that tab. New-tab pages are left out, and their windows get no window rule.
 - Handles and tab ids are never written. A window or tab with nothing lasting to go by is left out and listed in the file's header and in a note of the output. `data.unsaved` in the JSON output is how many were left out (a number, not a list). That includes Terminal windows and unconnected browser windows, which are titled after their selected tab.
 - Pinned windows and Terminal titles are not saved.

@@ -5,11 +5,11 @@
 .DESCRIPTION
   Reads `vd desktop list`, `vd window list` and `vd tab list` (JSON) and prints one indented outline:
 
-    DESKTOP 2 "Atlas Builder" [current] (6 windows)
-      WIN 0x7D112A msedge  "Add the Atlas Request Builder…"
-        TAB edge:1128593915  github.com/northwind/sandbox/pull/276  "Add the Atlas Request Builder…"
-      WIN 0x40E0E WindowsTerminal  "PowerShell"
-        TAB terminal:0x40E0E:2  "PowerShell"  generic  cwd=E:\Git\devtools
+    DESKTOP 2 "Webshop" [current] (6 windows)
+      WIN 0x1A2B3C msedge  "Add a dark mode toggle by example-user · Pull Request #12…"
+        TAB edge:101  github.com/example/webshop/pull/12  "Add a dark mode toggle by example-user · Pull…"
+      WIN 0x2B3C4D WindowsTerminal  "PowerShell"
+        TAB terminal:0x2B3C4D:2  "PowerShell"  generic  cwd=C:\src\webshop
 
   With -Content it also reads generically named Terminal tabs (PowerShell, cmd, bash…) on the
   current desktop, so a plan can name them after what they do. To read a background tab, vd selects
@@ -17,8 +17,13 @@
   on the current desktop; others are marked "partial" and listed as their selected tab,
   terminal:0x…:active.
 
-  "<- this session" marks the foreground window, but only when it is a terminal (the one running the
-  agent, normally); any other foreground app gets no mark.
+  "<- this session" marks the foreground window, but only when it can host the agent: a terminal or an
+  agent app or editor (Claude, Codex, Cursor, VS Code, Windsurf, ChatGPT), normally the one running the
+  agent; any other foreground app gets no mark.
+
+  -Content puts the folder and last command of those tabs into the output, and with it into the agent's
+  conversation. They can contain things shown on screen that were never meant to be shared (tokens on a
+  command line, for example); leave -Content out when that matters.
 
   -Json writes the raw data (desktops, windows, tabs, warnings, session window) instead.
 #>
@@ -67,11 +72,15 @@ $windows = (Invoke-Vd @('window', 'list')).data
 $tabEnvelope = Invoke-Vd @('tab', 'list')
 $tabs = @($tabEnvelope.data)
 $warnings = @($tabEnvelope.meta.warnings)
-# The foreground window is usually the terminal running this agent; moving it takes the conversation out of view.
-# Only a terminal host counts: if the user clicked into Edge meanwhile, nothing is "this session".
-$terminalHosts = 'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh', 'cmd', 'wezterm-gui', 'alacritty', 'mintty', 'Code', 'Cursor'
+# The foreground window is usually the one hosting this agent; moving it takes the conversation out of view.
+# Only a window that can host an agent counts (a terminal, or an agent app or editor): if the user clicked into
+# Edge meanwhile, nothing is "this session". -in ignores case; both spellings are listed to make that plain.
+$agentHosts = @(
+    'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh', 'cmd', 'wezterm-gui', 'alacritty', 'mintty',
+    'claude', 'Claude', 'Codex', 'codex', 'Cursor', 'Code', 'Windsurf', 'ChatGPT'
+)
 $active = try { (Invoke-Vd @('window', 'show', 'active')).data } catch { $null }
-$session = if ($active -and $active.processName -in $terminalHosts) { $active.handle } else { $null }
+$session = if ($active -and $active.processName -in $agentHosts) { $active.handle } else { $null }
 
 $current = ($desktops | Where-Object isCurrent).number
 foreach ($tab in $tabs) {

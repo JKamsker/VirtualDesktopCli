@@ -11,7 +11,7 @@ The `vd` CLI does all the work; the commands you need are under **Command refere
 
 ## 0. Preconditions
 
-1. `vd layout --help` must succeed: this skill needs the layout commands, which older versions of `vd` lack. Until 0.2.0 stable ships, they are only in prerelease builds. If `vd` is missing, install it with `dotnet tool install -g VirtualDesktopCli --prerelease` (needs .NET 10). If `vd` runs but `vd layout --help` fails, it is too old: run `dotnet tool update -g VirtualDesktopCli --prerelease`. Without .NET, use the standalone zip of a tagged release from https://github.com/JKamsker/VirtualDesktopCli/releases, once one includes it.
+1. `vd layout --help` must succeed: this skill needs the layout commands, which `vd` has from 0.2.0 on. If `vd` is missing, install it with `dotnet tool install -g VirtualDesktopCli` (needs .NET 10). If `vd` runs but `vd layout --help` fails, it is too old: run `dotnet tool update -g VirtualDesktopCli`. Without .NET, use the standalone zip from https://github.com/JKamsker/VirtualDesktopCli/releases/latest. Check `vd layout --help` again afterwards, and don't go on until it works.
 2. Read `data.capabilities` from `vd doctor --json`. It says what this Windows can do, and the plan must stay inside it:
    - `desktopNames: false` (Windows 10 before 2004): desktops can't be created with a name or renamed. Plan only placements onto existing desktops, each claimed with `from: N` and named `Desktop N` (e.g. `- name: Desktop 3` + `from: 3`). Don't create desktops (suggest the user adds more first if needed), and never write `order: true`.
    - `reorderDesktops: false` (Windows 10, Server 2016 to 2022): never write `options: { order: true }`.
@@ -46,8 +46,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File <skill-dir>/scripts/snap
 ```
 
 - `-Content` reads what generic Terminal tabs are doing: the working folder (`cwd=`) and the last command (`last=`). To read a background tab, `vd` selects it for a moment and then selects the previous tab again, so the user may see their Terminal tabs flicker. Terminal only lets other programs see tabs of windows **on the current desktop**. Entries elsewhere are marked `partial (other tabs hidden)`: you only know their active tab, and its id is `terminal:0x…:active` ("whichever tab is selected"), not a tab number.
+- **Privacy of `-Content`:** it reads the last lines of each generic Terminal tab, and the folder and last command it finds end up in this conversation. Those can hold things the user never meant to share: a token or password typed on a command line, a customer name in a path, output that happened to be on screen. Say so in one sentence when you use it. If the user seems privacy-sensitive, or asked you not to read their terminals, ask first, or run the script without `-Content` and name those tabs from their titles and folders only. The same goes for `vd tab show ID --content`.
 - `UNKNOWN DESKTOP` lists windows `vd` could not place on a desktop. Leave them out of the plan, or move them by handle if the user wants.
-- `<- this session` marks the foreground window when it is a terminal (Windows Terminal, a console, VS Code…), normally the one running you. Moving it takes the conversation out of the user's sight, so keep it where it is unless the user agrees. If nothing is marked (another app was in front), or the marked window is plainly not a terminal, ignore the mark: leave every terminal that looks like an agent session (Claude Code titles start with ✳ ◐ ◑) where it is, and say which one you assumed is yours.
+- `<- this session` marks the foreground window when it is a window that can host you: a terminal (Windows Terminal, a console…) or an agent app or editor (the Claude desktop app, Codex, Cursor, VS Code, Windsurf, ChatGPT…). That is normally the window hosting you. Moving it takes the conversation out of the user's sight, so keep it where it is unless the user agrees. If nothing is marked (another app was in front), or the marked window plainly isn't yours, ignore the mark: leave every window that looks like an agent session where it is (Claude Code titles start with ✳ ◐ ◑; agent apps like Claude, Codex or Cursor), and say which one you assumed is yours.
 - You don't need to keep a "before" snapshot for undo: `vd layout apply` journals every change, and `vd layout rollback` reverses it.
 
 ## 3. Find the groups
@@ -66,7 +67,7 @@ Rules of thumb, and why they matter:
 - **Split a browser window only when it mixes groups.** Moving whole windows is cheaper and keeps the user's arrangement.
 - **Never close anything.** Point out duplicates (the same URL twice) and let the user decide.
 - **Name desktops in 1–2 words** the user would use: the project ("Orion", "Helpdesk"), the topic ("Tickets", "Comms"). Desktop names must be unique, because the plan refers to desktops by name.
-- **Name a Terminal tab after its job:** the repo or folder plus what's running there ("sandbox dev server", "orion tests", "devtools"). Tabs that only show a prompt get the folder name. If two idle tabs in one folder have nothing to tell them apart, name only one and say so; "devtools 2" tells the user nothing.
+- **Name a Terminal tab after its job:** the repo or folder plus what's running there ("webshop dev server", "orion tests", "devtools"). Tabs that only show a prompt get the folder name. If two idle tabs in one folder have nothing to tell them apart, name only one and say so; "devtools 2" tells the user nothing.
 
 ## 4. Propose
 
@@ -80,26 +81,26 @@ version: 1
 desktops:
   - name: Main                      # existing desktop, matched by name: kept
     tabs:
-      - edge:1128593905             # joins the Edge window already on Main
+      - edge:201             # joins the Edge window already on Main
   - name: Orion
     from: 4                         # existing desktop 4, renamed "Orion" (only if renaming is allowed)
     windows:
-      - 0x5D0A12
+      - 0x1A2B3C
   - name: Tickets                   # not there yet: created
     windows:
-      - 0x109D8
+      - 0x2B3C4D
     tabs:
-      - edge:1128593928,edge:1128593931,edge:1128593940,edge:1128593944
+      - edge:211,edge:212,edge:213,edge:214
   - name: Reviews
     tabs:
-      - match: edge:1128594065,edge:1128594106
+      - match: edge:221,edge:222
         window: own                 # a window of their own, even where Edge already has one
 terminal:
-  - tab: terminal:0x82020E:1
-    title: sandbox
+  - tab: terminal:0x3C4D5E:1
+    title: webshop
 ```
 
-- Only what a rule names moves; everything else stays. Leave out anything that stays where it is, and never list this session's terminal. Leave `options.others` at its default (`stay`) unless the user asks to sweep leftovers somewhere; if you do use `others`, list this session's terminal under the desktop it is on now, so it cannot be swept away (`vd` also leaves the foreground window alone, with a note).
+- Only what a rule names moves; everything else stays. Leave out anything that stays where it is, and never list the window hosting you. Leave `options.others` at its default (`stay`) unless the user asks to sweep leftovers somewhere; if you do use `others`, list the window hosting you under the desktop it is on now, so it cannot be swept away (`vd` also leaves the foreground window alone, with a note).
 - A comma-separated id list is one rule. `vd` moves tabs the gentlest way: it joins a browser window already on that desktop, moves a whole window when all of its tabs are listed, or opens a new window. `window: own` keeps tabs in a window of their own, e.g. separating "Reviews" from leftovers on Main.
 - Existing desktops: list them by their real name (case doesn't matter). An unnamed desktop shown as "Desktop 4" has no name: claim it with `from: 4` plus a `name:`, which renames it. New desktops are created at the end; add `options: { order: true }` only if the user asked for an order and `reorderDesktops` is true.
 - Terminal titles go under `terminal:`. Only write `terminal:` ids (there or as tab rules) for tabs on the **current** desktop; elsewhere Terminal hides its tabs, so `vd` can only note them. They become follow-ups (step 6). Titles are set before any window moves, so a Terminal window that moves away still gets its name.
@@ -112,33 +113,33 @@ terminal:
 ```
 ┌─ 1  Main ──────────────────────────────────── keep
 │  windows   Claude, 1Password ×2, Docker, Spotify, Settings
-│  tabs      Edge: 2 searches, new tab, + Business Cases
-│  terminal  PowerShell (E:\Git\sandbox)  →  "sandbox"
+│  tabs      Edge: 2 searches, new tab, + Release notes
+│  terminal  PowerShell (C:\src\webshop)  →  "webshop"
 └
 ┌─ 4  Orion ───────────────────────────── renamed from Desktop 4
 │  windows   VS Code orion-billing
 └
 ┌─ 5  Tickets ───────────────────────────────── NEW
-│  windows   VS Code issue-4711-receipt-total
-│  tabs      Edge (new window): PROJ-603, BILL list, OPS-65, BILL-316
+│  windows   VS Code issue-42-export-button
+│  tabs      Edge (new window): PROJ-101, PROJ-102, PROJ board, PROJ-103
 └
 ┌─ 6  Reviews ───────────────────────────────── NEW
-│  tabs      Edge (own window): sandbox PR #276, orion PR #89
+│  tabs      Edge (own window): webshop PR #12, orion PR #89
 └
 
 Changes (9) for proposal.vd.yaml                  (from 'vd layout plan')
   1. create desktop 'Tickets'
   2. create desktop 'Reviews'
   3. rename desktop 4 'Desktop 4' → 'Orion'
-  4. rename tab terminal:0x82020E:1 'PowerShell' → 'sandbox'
-  5. move tabs edge:1128593905 (1 tab) into Edge window 0x3A0F2 → Main
-  6. move tabs edge:1128593928,edge:1128593931,edge:1128593940,edge:1128593944 (4 tabs, new window) → Tickets
-  7. move tabs edge:1128594065,edge:1128594106 (2 tabs, own window) → Reviews
-  8. move window 0x5D0A12 Code 'orion-billing - Visual Studio Code' → Orion
-  9. move window 0x109D8 Code 'issue-4711-receipt-total - …' → Tickets
+  4. rename tab terminal:0x3C4D5E:1 'PowerShell' → 'webshop'
+  5. move tabs edge:201 (1 tab) into Edge window 0x4D5E6F → Main
+  6. move tabs edge:211,edge:212,edge:213,edge:214 (4 tabs, new window) → Tickets
+  7. move tabs edge:221,edge:222 (2 tabs, own window) → Reviews
+  8. move window 0x1A2B3C Code 'orion-billing - Visual Studio Code' → Orion
+  9. move window 0x2B3C4D Code 'issue-42-export-button - …' → Tickets
 Plan id: 3f9a1c07b2
 
-Assumptions: up to 7 desktops; existing desktops may be renamed; this terminal stays on Main.
+Assumptions: up to 7 desktops; existing desktops may be renamed; the window hosting this session stays on Main.
 Duplicates (not touched): Notifications ×2, Timesheet ×2.
 Layout file: C:\Users\me\AppData\Local\Temp\organize-desktops\proposal.vd.yaml
 ```

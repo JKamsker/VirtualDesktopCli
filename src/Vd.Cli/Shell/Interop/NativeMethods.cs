@@ -67,7 +67,21 @@ internal static partial class NativeMethods
     public const int GWL_EXSTYLE = -20;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
     public const int WS_EX_APPWINDOW = 0x00040000;
+    public const int WS_EX_NOACTIVATE = 0x08000000;
     public const uint GW_OWNER = 4;
+
+    /// <summary>DWMWA_CLOAKED: why DWM hides the window, a combination of the DWM_CLOAKED_* flags (0 = not cloaked).</summary>
+    public const int DWMWA_CLOAKED = 14;
+    public const int DWM_CLOAKED_APP = 1;
+    public const int DWM_CLOAKED_SHELL = 2;
+    public const int DWM_CLOAKED_INHERITED = 4;
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+    /// <summary>The DWM_CLOAKED_* flags of the window; 0 when it is not cloaked or DWM cannot tell.</summary>
+    public static int GetCloaked(IntPtr hwnd) =>
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 ? cloaked : 0;
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -20,8 +20,8 @@ public class TabUnitTests
     public void Matcher_links_windows_by_active_tab_title_despite_browser_decorations()
     {
         var matched = BrowserWindowMatcher.Match(
-            [Window(1, "Inbox"), Window(2, "[BILL-316] Receipt  layout - Jira")],
-            [Candidate(0xA, "[BILL-316] Receipt layout - Jira und 7 weitere Seiten - Geschäftlich – Microsoft\u200B Edge"), Candidate(0xB, "Inbox - Microsoft Edge")]);
+            [Window(1, "Inbox"), Window(2, "[PROJ-101] Export  settings page - Jira")],
+            [Candidate(0xA, "[PROJ-101] Export settings page - Jira und 7 weitere Seiten - Work – Microsoft\u200B Edge"), Candidate(0xB, "Inbox - Microsoft Edge")]);
 
         Assert.Equal((nint)0xB, matched[1]);
         Assert.Equal((nint)0xA, matched[2]);

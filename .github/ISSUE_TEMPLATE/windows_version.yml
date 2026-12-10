@@ -1,0 +1,31 @@
+name: Windows version report
+description: Tell us whether vd works on your Windows build (especially Windows 10, Windows 11 before 24H2, or Windows Server)
+labels: [windows-version]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CI can only test Windows Server 2022, Windows Server 2025 and Windows 11 24H2+ live. Reports from other builds are how the rest gets verified. Thank you!
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `vd doctor --json`
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What did you try?
+      options:
+        - label: "`vd desktop list` / `vd window list`"
+        - label: "`vd desktop create` / `rename` / `remove`"
+        - label: "`vd window move` / `pin`"
+        - label: "`vd desktop switch`"
+        - label: "Browser or Terminal tabs"
+  - type: textarea
+    id: notes
+    attributes:
+      label: What worked and what didn't?
+    validations:
+      required: true

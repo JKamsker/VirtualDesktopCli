@@ -15,7 +15,8 @@ namespace Vd.Cli.Layouts;
 /// are written; a rule that would match something else tomorrow is worse than none.
 /// <list type="bullet">
 /// <item>Desktops: by name; unnamed ones, and ones whose name another desktop shares, also by id (<c>from: GUID</c>).</item>
-/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop, otherwise <c>proc:NAME&amp;title:</c>
+/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop (never for host processes like
+/// ApplicationFrameHost, see <see cref="IsHostProcess"/>), otherwise <c>proc:NAME&amp;title:</c>
 /// with spinner glyphs and the app's suffix stripped; never a bare <c>title:</c>, which could catch another app's window. Never a handle: windows without a lasting, unique title are left out with a note,
 /// and so are Terminal and browser windows, whose title is only that of their selected tab.</item>
 /// <item>Tabs of connected browsers: <c>url=EXACT</c>, or <c>url:</c> without the query string when that still matches
@@ -45,14 +46,16 @@ public static partial class LayoutExporter
         var browserWindows = snapshot.Browsers.SelectMany(s => s.Windows.Values).Select(w => w.Handle).ToHashSet();
 
         var windowRules = desktops.ToDictionary(d => d.Id, _ => new List<string>());
+        var appRules = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // processes saved as a bare proc:NAME
         var movable = windows.Where(w => !w.IsOnAllDesktops && !browserWindows.Contains(w.Handle)).ToList();
         foreach (var app in movable.GroupBy(w => w.ProcessName, StringComparer.OrdinalIgnoreCase))
         {
             var places = app.Select(w => w.DesktopId).Distinct().ToList();
             var proc = $"proc:{app.Key}";
-            if (places is [{ } only] && OnlyOn(shell, proc, only))
+            if (places is [{ } only] && !IsHostProcess(app.Key) && OnlyOn(shell, proc, only))
             {
                 windowRules[only].Add(proc);
+                appRules.Add(app.Key);
                 continue;
             }
 
@@ -112,7 +115,13 @@ public static partial class LayoutExporter
         }
 
         foreach (var app in snapshot.Unconnected)
-            notes.Add(new LayoutNote("unconnected", $"{TabApps.DisplayName(app)} is not connected, so its tabs are not saved and its windows only by app. Run 'vd setup {app}'."));
+        {
+            // Its windows are titled after their selected tab, so they are saved only as a whole app (proc:NAME), if at all.
+            var byApp = TabApps.ProcessName(app) is { } process && appRules.Contains(process);
+            notes.Add(new LayoutNote("unconnected", byApp
+                ? $"{TabApps.DisplayName(app)} is not connected, so its tabs are not saved and its windows only by app. Run 'vd setup {app}'."
+                : $"{TabApps.DisplayName(app)} is not connected, so its tabs are not saved. Run 'vd setup {app}'."));
+        }
 
         var saved = desktops.Select(d => new SavedDesktop(
                 d.Name ?? d.DisplayName,
@@ -169,6 +178,18 @@ public static partial class LayoutExporter
         var exact = $"{TabSelector.ExactUrlPrefix}{tab.Url}";
         return TabsOnlyOn(snapshot, exact, desktop) ? exact : null;
     }
+
+    /// <summary>
+    /// Processes that host other apps' windows: every UWP app runs in ApplicationFrameHost, Java apps in java(w), and so
+    /// on. A bare <c>proc:</c> rule for one would catch any app it hosts later, so they are always saved with a title.
+    /// </summary>
+    public static bool IsHostProcess(string processName) => HostProcesses.Contains(processName);
+
+    private static readonly HashSet<string> HostProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ApplicationFrameHost", "dllhost", "rundll32", "java", "javaw", "python", "pythonw", "py", "pyw", "node", "electron",
+        "mmc", "wscript", "cscript", "conhost",
+    };
 
     /// <summary>Browser start pages: a rule for one would match every new tab, everywhere.</summary>
     public static bool IsNewTabPage(string? url) => url is not null && NewTabPage().IsMatch(url);

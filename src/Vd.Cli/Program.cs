@@ -38,8 +38,50 @@ public static class Program
         services.AddSingleton<ILayoutJournal>(_ => new FileLayoutJournal());
 
         var app = new CommandApp(new TypeRegistrar(services));
-        app.Configure(config => Configure(config, runtime));
-        return app.Run(args);
+        app.Configure(config =>
+        {
+            Configure(config, runtime);
+            // Help is written by Spectre itself, not through the runtime's consoles.
+            if (args.Contains("--no-color"))
+                config.Settings.Console = new SystemConsoleFactory().Create(stderr: false, noColor: true);
+        });
+        return app.Run(HelpArgs(args));
+    }
+
+    private static readonly string[] HelpFlags = ["-h", "--help"];
+
+    /// <summary>
+    /// Asking for help shows help, whatever else is on the line. Spectre gets this wrong in two ways: on a branch with a
+    /// default command, a flag after --help runs that command ('vd desktop --help --no-color' listed the desktops), and on
+    /// a branch without one, a global flag is an unknown option ('vd layout --help --no-color' failed). So with a help
+    /// flag (before any '--'), the global output flags are dropped and the help flag ends the line; everything after it
+    /// is ignored, as help ignores it anyway.
+    /// </summary>
+    public static string[] HelpArgs(string[] args)
+    {
+        var end = Array.IndexOf(args, "--");
+        var help = Array.FindIndex(args, 0, end < 0 ? args.Length : end, a => HelpFlags.Contains(a));
+        if (help < 0)
+            return args;
+
+        var kept = new List<string>();
+        for (var i = 0; i < help; i++)
+        {
+            switch (args[i])
+            {
+                case "--json" or "--no-color" or "-q" or "--quiet" or "--verbose":
+                    continue;
+                case "--output":
+                    i++; // and its value
+                    continue;
+                default:
+                    kept.Add(args[i]);
+                    break;
+            }
+        }
+
+        kept.Add(args[help]);
+        return [.. kept];
     }
 
     public static void AddServices(IServiceCollection services, CliRuntime runtime, ITerminal terminal)
@@ -174,12 +216,12 @@ public static class Program
             tab.AddCommand<TabShowCommand>("show").WithData("tab show")
                 .WithDescription("Show one tab's URL, window and desktop; --content shows what a Terminal tab is doing")
                 .WithExample("tab", "show", "active")
-                .WithExample("tab", "show", "terminal:0x40E0E:2", "--content");
+                .WithExample("tab", "show", "terminal:0x1A2B:2", "--content");
 
             tab.AddCommand<TabRenameCommand>("rename").WithAlias("name").WithData("tab rename")
                 .WithDescription("Rename a Windows Terminal tab, e.g. after what runs in it")
-                .WithExample("tab", "rename", "terminal:0x40E0E:2", "sandbox dev server")
-                .WithExample("tab", "rename", "terminal:0x40E0E:2", "--clear");
+                .WithExample("tab", "rename", "terminal:0x1A2B:2", "sandbox dev server")
+                .WithExample("tab", "rename", "terminal:0x1A2B:2", "--clear");
 
             tab.AddCommand<TabFocusCommand>("focus").WithAlias("go").WithData("tab focus")
                 .WithDescription("Switch to the tab's desktop and bring the tab to the front")

@@ -8,15 +8,29 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>vd</AssemblyName>
     <RootNamespace>Vd.Cli</RootNamespace>
+    <!-- Local default; the release workflow overrides it from the git tag (v1.2.3 -> 1.2.3). -->
     <Version>0.1.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>vd</ToolCommandName>
-    <PackageId>Vd.Cli</PackageId>
-    <Description>Manage Windows 11 virtual desktops and move windows between them.</Description>
+    <PackageId>VirtualDesktopCli</PackageId>
+    <Description>vd: manage Windows 11 virtual desktops from the command line. List, create, name, switch, reorder and remove desktops, and move or pin windows across them. Requires Windows 11 24H2+.</Description>
+    <Authors>Jonas Kamsker</Authors>
+    <Copyright>Copyright (c) 2026 Jonas Kamsker</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>virtual-desktop;windows;windows-11;cli;dotnet-tool;window-management</PackageTags>
+    <PackageProjectUrl>https://github.com/JKamsker/VirtualDesktopCli</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/JKamsker/VirtualDesktopCli</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />

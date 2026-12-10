@@ -12,14 +12,31 @@ vd window list proc:code --json          # machine-readable
 
 **Requires Windows 11 24H2 (build 26100) or newer.** The shell API is undocumented, and its vtable layout changes between releases. Run `vd doctor` to check your machine.
 
-## Build and install
+## Install
+
+```powershell
+dotnet tool install -g VirtualDesktopCli     # puts `vd` on PATH
+```
+
+## Build from source
 
 ```powershell
 dotnet build
 dotnet test
 dotnet pack src/Vd.Cli -o artifacts
-dotnet tool install -g Vd.Cli --add-source artifacts     # puts `vd` on PATH
+dotnet tool install -g VirtualDesktopCli --add-source artifacts
 ```
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) builds, tests and packs every push and pull request. To publish, push a version tag:
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` then tests, packs with the tag's version, pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) (no stored API key), and creates a GitHub release with the `.nupkg` attached. One-time setup: a Trusted Publishing policy on nuget.org for this repo and `release.yml`, plus a `NUGET_USER` repository secret holding the nuget.org username.
 
 ## Command tree
 

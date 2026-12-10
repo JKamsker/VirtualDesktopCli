@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Spectre.Console;
 using Vd.Cli.Common;
 using Vd.Cli.Windows;
@@ -16,7 +17,9 @@ public sealed record TabView(
     bool Pinned,
     string? Group,
     string? Window,
-    WindowDesktopRef? Desktop)
+    WindowDesktopRef? Desktop,
+    bool Partial,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content = null)
 {
     public static TabView From(TabInfo t) => new(
         t.Id,
@@ -29,7 +32,8 @@ public sealed record TabView(
         t.Pinned,
         t.Group,
         t.Window?.HandleHex,
-        t.Window is { DesktopId: { } id } w ? new WindowDesktopRef(w.DesktopNumber ?? 0, id, w.DesktopName) : null);
+        t.Window is { DesktopId: { } id } w ? new WindowDesktopRef(w.DesktopNumber ?? 0, id, w.DesktopName) : null,
+        t.Partial);
 }
 
 public enum TabGrouping
@@ -89,15 +93,17 @@ public static class TabFormat
         if (showDomain)
             table.AddColumn(new TableColumn("Domain").NoWrap());
 
+        const string PartialMark = " (+hidden?)";
         foreach (var t in tabs)
         {
-            var title = WindowFormat.Truncate(t.Title, titleWidth);
+            var title = WindowFormat.Truncate(t.Title, t.Partial ? Math.Max(8, titleWidth - PartialMark.Length) : titleWidth);
+            var titleMarkup = t.Active ? $"[bold]{Markup.Escape(title)}[/]" : Markup.Escape(title);
             var cells = new List<Spectre.Console.Rendering.IRenderable>
             {
                 new Markup($"[grey]{Markup.Escape(t.Id)}[/]"),
                 new Markup(DesktopColumn(t)),
                 new Text(t.App),
-                t.Active ? new Markup($"[bold]{Markup.Escape(title)}[/]") : new Text(title),
+                new Markup(t.Partial ? $"{titleMarkup}[grey]{PartialMark}[/]" : titleMarkup),
             };
             if (showDomain)
                 cells.Add(new Text(WindowFormat.Truncate(t.Domain ?? string.Empty, MaxDomainLength)));
@@ -157,6 +163,8 @@ public static class TabFormat
             grid.AddRow("[grey]Group[/]", Markup.Escape(t.Group));
         grid.AddRow("[grey]State[/]", string.Join(", ", new[] { t.Active ? "active" : null, t.Pinned ? "pinned" : null, t.Incognito ? "private" : null }
             .OfType<string>().DefaultIfEmpty("background")));
+        if (t.Partial)
+            grid.AddRow("[grey]Note[/]", $"[grey]{TabInfo.PartialReason}; the window may hold more tabs.[/]");
         return grid;
     }
 

@@ -49,6 +49,29 @@ public class TabUnitTests
     }
 
     [Fact]
+    public void Matcher_uses_remembered_pairs_to_split_identical_windows()
+    {
+        var matched = BrowserWindowMatcher.Match(
+            [Window(1, "New Tab"), Window(2, "New Tab")],
+            [Candidate(0xA, "New Tab - Edge"), Candidate(0xB, "New Tab - Edge")],
+            new Dictionary<int, nint> { [2] = 0xA });
+
+        Assert.Equal((nint)0xA, matched[2]);
+        Assert.Equal((nint)0xB, matched[1]);
+    }
+
+    [Fact]
+    public void Matcher_ignores_remembered_pairs_whose_title_no_longer_fits()
+    {
+        var matched = BrowserWindowMatcher.Match(
+            [Window(1, "Inbox")],
+            [Candidate(0xA, "Jira - Edge"), Candidate(0xB, "Inbox - Edge")],
+            new Dictionary<int, nint> { [1] = 0xA });
+
+        Assert.Equal((nint)0xB, matched[1]);
+    }
+
+    [Fact]
     public void Matcher_does_not_guess_when_two_windows_claim_one_handle()
     {
         var matched = BrowserWindowMatcher.Match([Window(1, "Jira"), Window(2, "Jira")], [Candidate(0xA, "Jira - Edge")]);

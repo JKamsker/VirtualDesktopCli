@@ -95,7 +95,28 @@ public sealed class BrowserSetup(ISetupEnvironment env)
     public string HostManifestPath(ExtensionFlavor flavor) =>
         Path.Combine(env.DataDirectory, "native-host", $"{flavor.ToString().ToLowerInvariant()}.json");
 
-    public string HostExecutable => env.HostExecutable;
+    public const string HostLauncher = "vd-host.cmd";
+
+    /// <summary>
+    /// The browser runs this copy of vd, never the install itself: a running host locks its files,
+    /// and `dotnet tool update` could then not replace them.
+    /// </summary>
+    public string HostDirectory => Path.Combine(env.DataDirectory, "host", SafeFolderName(env.Version));
+
+    /// <summary>vd.exe when the install has one (standalone, apphost); otherwise a launcher running vd.dll with dotnet.</summary>
+    public string HostExecutable => File.Exists(Path.Combine(env.HostSourceDirectory, "vd.exe"))
+        ? Path.Combine(HostDirectory, "vd.exe")
+        : Path.Combine(HostDirectory, HostLauncher);
+
+    public string Version => env.Version;
+
+    public void StopHost(int processId) => env.StopHost(processId);
+
+    /// <summary>A host of this version running from the setup copy (so it does not lock the install).</summary>
+    public bool IsCurrentHost(Bridge.HostInfo info) =>
+        info.HostVersion == env.Version
+        && info.HostDirectory is { } dir
+        && Path.GetFullPath(dir).TrimEnd('\\').Equals(Path.GetFullPath(HostDirectory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
     public void Launch(string browser, string argument) => env.Launch(browser, argument);
 
@@ -118,6 +139,69 @@ public sealed class BrowserSetup(ISetupEnvironment env)
         string.Equals(env.GetRegistryValue(target.RegistryKey), HostManifestPath(target.Flavor), StringComparison.OrdinalIgnoreCase)
         && File.Exists(HostManifestPath(target.Flavor));
 
+    /// <summary>Copies this vd into <see cref="HostDirectory"/> and removes copies of other versions that are not running.</summary>
+    public void InstallHost()
+    {
+        var source = env.HostSourceDirectory;
+        var files = Directory.EnumerateFiles(source)
+            .Concat(Directory.EnumerateDirectories(source).SelectMany(Directory.EnumerateFiles))
+            .Where(f => IsHostFile(Path.GetRelativePath(source, f)));
+
+        foreach (var file in files)
+        {
+            var target = Path.Combine(HostDirectory, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            try
+            {
+                File.Copy(file, target, overwrite: true);
+            }
+            catch (IOException) when (File.Exists(target))
+            {
+                // This exact version is already running as a host and holds its files.
+            }
+        }
+
+        if (HostExecutable.EndsWith(HostLauncher, StringComparison.Ordinal))
+        {
+            var dotnet = env.DotnetExecutable ?? "dotnet";
+            File.WriteAllText(HostExecutable, $"@\"{dotnet}\" \"%~dp0vd.dll\" %*\r\n");
+        }
+
+        RemoveOtherHosts();
+    }
+
+    /// <summary>Deletes host copies of other versions; ones a browser still runs stay until the next setup.</summary>
+    /// <param name="attempts">
+    /// Right after stopping a host, the browser's cmd.exe (whose working directory is the host folder)
+    /// exits a moment later than the host itself, so a few short retries let its folder go too.
+    /// </param>
+    public void RemoveOtherHosts(int attempts = 1)
+    {
+        var hosts = Path.GetDirectoryName(HostDirectory)!;
+        if (!Directory.Exists(hosts))
+            return;
+
+        for (var attempt = 1; attempt <= attempts; attempt++)
+        {
+            var remaining = 0;
+            foreach (var old in Directory.EnumerateDirectories(hosts).Where(d => !d.Equals(HostDirectory, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                try
+                {
+                    Directory.Delete(old, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    remaining++;
+                }
+            }
+
+            if (remaining == 0 || attempt == attempts)
+                return;
+            Thread.Sleep(300);
+        }
+    }
+
     public void Install(SetupTarget target)
     {
         CopyExtension(target.Flavor);
@@ -135,6 +219,18 @@ public sealed class BrowserSetup(ISetupEnvironment env)
         if (target.ExternalExtensionKey is { } key)
             env.DeleteRegistryKey(key);
 
+        if (!Targets.Any(t => env.GetRegistryValue(t.RegistryKey) is not null))
+        {
+            try
+            {
+                Directory.Delete(Path.GetDirectoryName(HostDirectory)!, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A browser still runs the host until it notices the extension's host is gone.
+            }
+        }
+
         var stillUsed = Targets.Any(t => t.Flavor == target.Flavor && t != target && env.GetRegistryValue(t.RegistryKey) is not null);
         if (stillUsed)
             return;
@@ -144,6 +240,28 @@ public sealed class BrowserSetup(ISetupEnvironment env)
         if (Directory.Exists(ExtensionDirectory(target.Flavor)))
             Directory.Delete(ExtensionDirectory(target.Flavor), recursive: true);
     }
+
+    /// <summary>
+    /// Only vd's own files: a standalone vd.exe may sit in a busy folder like Downloads.
+    /// Top level: vd.exe, assemblies, vd's json; one level down: the extension and satellite resources.
+    /// </summary>
+    private static bool IsHostFile(string relative)
+    {
+        var parts = relative.Split(Path.DirectorySeparatorChar);
+        var name = parts[^1];
+        return parts.Length switch
+        {
+            1 => name.Equals("vd.exe", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                || name is "vd.deps.json" or "vd.runtimeconfig.json",
+            2 => parts[0].Equals("extension", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
+
+    private static string SafeFolderName(string version) =>
+        new(version.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' ? c : '_').ToArray());
 
     private void CopyExtension(ExtensionFlavor flavor)
     {
@@ -170,7 +288,7 @@ public sealed class BrowserSetup(ISetupEnvironment env)
             {
                 name = HostName,
                 description = "vd tabs bridge",
-                path = env.HostExecutable,
+                path = HostExecutable,
                 type = "stdio",
                 allowed_origins = new[] { ChromiumExtensionId, EdgeStoreId, ChromeStoreId }
                     .OfType<string>().Distinct().Select(id => $"chrome-extension://{id}/").ToArray(),
@@ -179,7 +297,7 @@ public sealed class BrowserSetup(ISetupEnvironment env)
             {
                 name = HostName,
                 description = "vd tabs bridge",
-                path = env.HostExecutable,
+                path = HostExecutable,
                 type = "stdio",
                 allowed_extensions = new[] { FirefoxExtensionId },
             };

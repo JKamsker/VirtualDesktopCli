@@ -25,6 +25,12 @@ internal sealed class PipeTabBridge(CliRuntime runtime) : ITabBridge
                     continue;
                 }
 
+                if (info.HostVersion != CliVersion.Current)
+                {
+                    runtime.Warn($"{TabApps.DisplayName(info.Browser)} runs vd {info.HostVersion ?? "older than 0.2.0"} as its helper, but this is vd {CliVersion.Current}. "
+                        + "Run 'vd setup' to update it.");
+                }
+
                 runtime.Trace($"tab bridge: {info.Browser} extension {info.ExtensionVersion} on {pipe}");
                 connections.Add(new PipeConnection(pipe, info));
             }

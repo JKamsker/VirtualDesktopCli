@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
+using Vd.Cli.Common;
 using Vd.Cli.Tabs.Setup;
 
 namespace Vd.Cli.Tabs.Bridge;
@@ -173,7 +174,8 @@ public static class NativeHost
 
             if (request.Method == "info")
             {
-                var info = new HostInfo(hello.Protocol, hello.Browser, hello.ExtensionVersion, Environment.ProcessId, _pipe);
+                var info = new HostInfo(hello.Protocol, hello.Browser, hello.ExtensionVersion, Environment.ProcessId, _pipe,
+                    CliVersion.Current, AppContext.BaseDirectory);
                 return new PipeResponse(JsonSerializer.SerializeToElement(info, BridgeProtocol.Json));
             }
 

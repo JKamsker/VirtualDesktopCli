@@ -31,7 +31,7 @@ public sealed class TabMoveSettings : MutatingSettings
     public bool Follow { get; set; }
 }
 
-public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalog, CliRuntime runtime) : Command<TabMoveSettings>
+public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalog, IWindowHints hints, CliRuntime runtime) : Command<TabMoveSettings>
 {
     private static readonly TimeSpan NewWindowTimeout = TimeSpan.FromSeconds(5);
 
@@ -59,6 +59,9 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
         foreach (var skip in plan.Skipped)
             runtime.Warn($"Skipped {skip.Tab.Id} '{WindowFormat.Truncate(skip.Tab.Title, 40)}': {skip.Reason}");
 
+        foreach (var hidden in plan.Steps.Where(s => s.Kind == TabMoveKind.WholeWindow).SelectMany(s => s.Tabs).Where(t => t.Partial))
+            runtime.Warn($"{hidden.Id} moves with its whole window, including tabs vd cannot see ({TabInfo.PartialReason}).");
+
         if (plan.Steps.Count == 0 && plan.AlreadyThere.Count == 0)
             throw CliException.Conflict("Nothing to move: none of the matching tabs can be moved.");
 
@@ -73,6 +76,7 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
             return ExitCodes.Success;
         }
 
+        var origin = shell.CurrentDesktopId();
         var done = new List<(TabMoveStep Step, WindowInfo? Window)>();
         foreach (var step in plan.Steps.OrderBy(s => s.Kind))
             done.Add((step, Execute(step, desktop)));
@@ -80,6 +84,8 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
         var followed = settings.Follow && !desktop.IsCurrent && moving.Count > 0;
         if (followed)
             shell.SwitchToDesktop(desktop.Id, animate: true);
+        else
+            shell.ReturnTo(origin);
 
         var summary = moving.Count == 0
             ? $"Nothing to move: {TabFormat.Subject(plan.AlreadyThere)} {(plan.AlreadyThere.Count == 1 ? "is" : "are")} already on {where}"
@@ -106,12 +112,15 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
                 var processName = TabApps.ProcessName(step.App);
                 var before = shell.GetWindows().Select(w => w.Handle).ToHashSet();
                 runtime.Trace($"moving {step.Tabs.Count} {step.App} tabs into a new window");
-                step.Session!.Connection.Move(step.Tabs.Select(t => t.TabId!.Value).ToList(), null);
+                var created = step.Session!.Connection.Move(step.Tabs.Select(t => t.TabId!.Value).ToList(), null);
 
                 var window = WaitForNewWindow(processName, before, step.Tabs[0].Title)
                     ?? throw CliException.Conflict(
                         $"Moved {step.Tabs.Count} {TabApps.DisplayName(step.App)} tab(s) into a new window, but could not find that window to move it to desktop {desktop.Number}.",
                         "Run 'vd window list' and move the new window with 'vd window move'.");
+
+                // vd knows this pair for certain; later runs can tell the window apart even if its title is not unique.
+                hints.Remember(step.App, new Dictionary<int, nint> { [created.WindowId] = window.Handle });
                 shell.MoveWindow(window.Handle, desktop.Id);
                 return window;
         }

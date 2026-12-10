@@ -1,5 +1,6 @@
 using Vd.Cli.Common;
 using Vd.Cli.Shell;
+using Vd.Cli.Tabs;
 using Vd.Cli.Tabs.Bridge;
 using Vd.Cli.Tabs.Setup;
 using Vd.Cli.Tabs.Terminal;
@@ -33,7 +34,13 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
 
     public List<string> Calls { get; } = [];
 
-    public HostInfo Info { get; } = new(BridgeProtocol.Version, browser, "0.2.0", 4242, "test-pipe");
+    /// <summary>The vd version this browser's host runs; set an old one to simulate a host from before an update.</summary>
+    public string? HostVersion { get; set; } = CliVersion.Current;
+
+    /// <summary>Where the host runs from; setup restarts hosts that are not in its copy.</summary>
+    public string? HostDirectory { get; set; }
+
+    public HostInfo Info => new(BridgeProtocol.Version, browser, "0.2.0", 4242, "test-pipe", HostVersion, HostDirectory);
 
     public string ProcessName => browser == "edge" ? "msedge" : browser;
 
@@ -97,15 +104,37 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     private sealed record FakeBrowserWindow(int Id, nint Handle, List<(int Id, string Title, string Url)> Tabs);
 }
 
+internal sealed class FakeWindowHints : IWindowHints
+{
+    public Dictionary<string, Dictionary<int, nint>> Known { get; } = [];
+
+    public IReadOnlyDictionary<int, nint> Get(string browser) =>
+        Known.TryGetValue(browser, out var windows) ? windows : new Dictionary<int, nint>();
+
+    public void Remember(string browser, IReadOnlyDictionary<int, nint> windows)
+    {
+        if (!Known.TryGetValue(browser, out var known))
+            Known[browser] = known = [];
+        foreach (var (id, handle) in windows)
+            known[id] = handle;
+    }
+}
+
 internal sealed class FakeTerminalTabs : ITerminalTabs
 {
     public Dictionary<nint, List<TerminalTab>> Tabs { get; } = [];
 
     public List<string> Calls { get; } = [];
 
+    public Dictionary<(nint Window, int Index), string> Text { get; } = [];
+
     public IReadOnlyList<TerminalTab> GetTabs(nint window) => Tabs.GetValueOrDefault(window) ?? [];
 
     public void Select(nint window, int index) => Calls.Add($"select 0x{(long)window:X} {index}");
+
+    public string ReadText(nint window, int index) => Text.GetValueOrDefault((window, index)) ?? string.Empty;
+
+    public void Rename(nint window, int index, string? title) => Calls.Add($"rename 0x{(long)window:X} {index} {title ?? "(clear)"}");
 }
 
 /// <summary>
@@ -124,13 +153,39 @@ internal sealed class FakeSetupEnvironment : ISetupEnvironment, IDisposable
 
     public List<string> Launches { get; } = [];
 
+    public List<int> StoppedHosts { get; } = [];
+
     public string? Clipboard { get; private set; }
 
     public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "vd-tests", Guid.NewGuid().ToString("N"));
 
     public string ExtensionSourceDirectory { get; set; } = Path.Combine(AppContext.BaseDirectory, "extension");
 
-    public string HostExecutable => @"C:\tools\vd.exe";
+    /// <summary>A tool-style install: vd.dll and friends, no vd.exe, plus a stray file that is not vd's.</summary>
+    public string HostSourceDirectory
+    {
+        get
+        {
+            var source = DataDirectory + "-install";
+            if (!Directory.Exists(source))
+            {
+                Directory.CreateDirectory(Path.Combine(source, "de"));
+                File.WriteAllText(Path.Combine(source, "vd.dll"), "vd");
+                File.WriteAllText(Path.Combine(source, "vd.runtimeconfig.json"), "{}");
+                File.WriteAllText(Path.Combine(source, "Spectre.Console.dll"), "spectre");
+                File.WriteAllText(Path.Combine(source, "de", "Spectre.Console.Cli.resources.dll"), "de");
+                File.WriteAllText(Path.Combine(source, "notes.txt"), "not vd's");
+            }
+
+            return source;
+        }
+    }
+
+    public string? DotnetExecutable => @"C:\dotnet\dotnet.exe";
+
+    public string Version => CliVersion.Current;
+
+    public void StopHost(int processId) => StoppedHosts.Add(processId);
 
     public string? FindBrowser(string executableName) => Browsers.GetValueOrDefault(executableName);
 
@@ -150,8 +205,8 @@ internal sealed class FakeSetupEnvironment : ISetupEnvironment, IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(DataDirectory))
-            Directory.Delete(DataDirectory, recursive: true);
+        foreach (var dir in new[] { DataDirectory, DataDirectory + "-install" }.Where(Directory.Exists))
+            Directory.Delete(dir, recursive: true);
     }
 
     private static string Key(string keyPath, string? name) => name is null ? keyPath : $"{keyPath}|{name}";

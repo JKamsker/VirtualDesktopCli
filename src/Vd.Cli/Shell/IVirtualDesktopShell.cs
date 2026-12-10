@@ -34,6 +34,21 @@ public interface IVirtualDesktopShell
 
 public sealed record WindowFrame(int Left, int Top, int Width, int Height, int Dpi);
 
+public static class VirtualDesktopShellExtensions
+{
+    public static Guid CurrentDesktopId(this IVirtualDesktopShell shell) => shell.GetDesktops().First(d => d.IsCurrent).Id;
+
+    /// <summary>
+    /// Moving windows can make Windows switch to the target desktop (for example when the window
+    /// was in the foreground). Without --follow, the user stays where they were.
+    /// </summary>
+    public static void ReturnTo(this IVirtualDesktopShell shell, Guid desktopId)
+    {
+        if (shell.CurrentDesktopId() != desktopId)
+            shell.SwitchToDesktop(desktopId, animate: false);
+    }
+}
+
 public sealed record DesktopInfo(
     int Number,
     Guid Id,

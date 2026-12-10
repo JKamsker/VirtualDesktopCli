@@ -35,13 +35,16 @@ public sealed class TabListCommand(IVirtualDesktopShell shell, TabCatalog catalo
         var grouping = settings.GroupBy is null ? (TabGrouping?)null : TabFormat.ParseGrouping(settings.GroupBy);
         var desktop = settings.Desktop is null ? null : DesktopSelector.Resolve(settings.Desktop, shell.GetDesktops());
 
-        var snapshot = catalog.Load(app);
+        var snapshot = catalog.Load(app, warnUnconnected: true);
         IEnumerable<TabInfo> tabs = settings.Tab is null
             ? snapshot.Tabs
             : TabSelector.Resolve(settings.Tab, snapshot, shell.GetForegroundWindow());
 
         if (desktop is not null)
             tabs = tabs.Where(t => t.Window?.DesktopId == desktop.Id);
+
+        if (snapshot.Tabs.Any(t => t.Partial))
+            runtime.Warn($"{TabInfo.PartialReason}; for Terminal windows elsewhere only the active tab is listed. Switch to their desktop to see all tabs.");
 
         var list = tabs
             .OrderBy(t => t.Window?.DesktopNumber ?? int.MaxValue)

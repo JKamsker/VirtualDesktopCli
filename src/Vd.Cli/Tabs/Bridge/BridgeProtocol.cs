@@ -21,7 +21,16 @@ public static class BridgeProtocol
 public sealed record BrowserHello(string Type, int Protocol, string Browser, string ExtensionVersion, string UserAgent);
 
 /// <summary>What the host reports about itself and the browser it serves.</summary>
-public sealed record HostInfo(int Protocol, string Browser, string ExtensionVersion, int HostProcessId, string Pipe);
+/// <param name="HostVersion">The vd version running as the host; null from hosts older than 0.2.0.</param>
+/// <param name="HostDirectory">The folder the host runs from; anything but the setup copy locks the vd install.</param>
+public sealed record HostInfo(
+    int Protocol,
+    string Browser,
+    string ExtensionVersion,
+    int HostProcessId,
+    string Pipe,
+    string? HostVersion = null,
+    string? HostDirectory = null);
 
 public sealed record BrowserTabs(IReadOnlyList<BrowserWindow> Windows, IReadOnlyList<BrowserGroup> Groups);
 

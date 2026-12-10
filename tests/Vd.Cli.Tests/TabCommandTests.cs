@@ -82,6 +82,30 @@ public class TabCommandTests
     }
 
     [Fact]
+    public void Only_listing_warns_about_unconnected_browsers_other_commands_hint_when_nothing_matches()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x7001, "Something - Mozilla Firefox", "firefox", 1);
+
+        Assert.Contains("Firefox is running", cli.Run("tab", "list").Stderr);
+        Assert.Equal(string.Empty, cli.Run("tab", "show", "edge:11").Stderr);
+
+        var missing = cli.Run("tab", "show", "title:nothing-like-this");
+        Assert.Equal(ExitCodes.NotFound, missing.ExitCode);
+        Assert.Contains("Firefox is running without the vd extension", missing.Stderr);
+    }
+
+    [Fact]
+    public void A_window_vd_creates_is_remembered_for_later_runs()
+    {
+        var (cli, _) = Scene();
+
+        cli.Run("tab", "move", "edge:12", "Mail");
+
+        Assert.Equal((nint)0x9000, cli.Hints.Known["edge"][900]);
+    }
+
+    [Fact]
     public void Move_joins_the_browser_window_already_on_the_target_desktop()
     {
         var (cli, edge) = Scene();
@@ -131,6 +155,30 @@ public class TabCommandTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["move 11 -> new"], edge.Calls);
         Assert.Equal(["move-window 0x9000 2"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Comma_separated_ids_move_together_into_one_window()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "edge:13,edge:12", "Mail");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["move 12,13 -> new"], edge.Calls);
+        Assert.Equal(["move-window 0x9000 3"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void New_window_splits_tabs_off_on_their_own_desktop()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "edge:11,edge:13", "1", "--new-window");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["move 11,13 -> new"], edge.Calls);
+        Assert.Equal(["move-window 0x9000 1"], cli.Shell.Calls);
     }
 
     [Fact]
@@ -220,6 +268,60 @@ public class TabCommandTests
 
         Assert.Equal(0, cli.Run("tab", "focus", "terminal:0x6001:2").ExitCode);
         Assert.Equal(["select 0x6001 1"], cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Terminal_tabs_can_be_renamed_and_cleared()
+    {
+        var (cli, _) = Scene();
+
+        Assert.Equal(0, cli.Run("tab", "rename", "terminal:0x6001:2", "sandbox dev server").ExitCode);
+        Assert.Equal(0, cli.Run("tab", "rename", "terminal:0x6001:2", "--clear").ExitCode);
+        Assert.Equal(0, cli.Run("tab", "rename", "terminal:0x6001:1", "x", "--dry-run").ExitCode);
+
+        Assert.Equal(["rename 0x6001 1 sandbox dev server", "rename 0x6001 1 (clear)"], cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Terminal_windows_on_other_desktops_are_listed_as_partial_and_cannot_be_renamed()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2); // Terminal exposes no tabs off-desktop
+
+        var list = cli.Run("tab", "list", "--app", "terminal", "--json");
+        var hidden = list.Json().GetProperty("data").EnumerateArray().Single(t => t.GetProperty("id").GetString() == "terminal:0x6002:1");
+        Assert.True(hidden.GetProperty("partial").GetBoolean());
+        Assert.Contains("current desktop", list.Json().GetProperty("meta").GetProperty("warnings")[0].GetString());
+
+        var rename = cli.Run("tab", "rename", "terminal:0x6002:1", "dev server");
+        Assert.Equal(ExitCodes.Conflict, rename.ExitCode);
+        Assert.Contains("vd desktop switch 2", rename.Stderr);
+        Assert.Empty(cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Rename_refuses_browser_tabs_and_needs_a_title_or_clear()
+    {
+        var (cli, _) = Scene();
+
+        var browser = cli.Run("tab", "rename", "edge:11", "Jira");
+        Assert.Equal(ExitCodes.Conflict, browser.ExitCode);
+        Assert.Contains("group", browser.Stderr);
+
+        Assert.Equal(ExitCodes.Usage, cli.Run("tab", "rename", "terminal:0x6001:2").ExitCode);
+        Assert.Empty(cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Show_content_returns_the_last_lines_of_a_terminal_tab()
+    {
+        var (cli, _) = Scene();
+        cli.Terminal.Text[(0x6001, 1)] = "PS E:\\sandbox> npm run dev\r\n\r\n  ready on http://localhost:5173\r\n  watching for changes\r\n";
+
+        var json = cli.Run("tab", "show", "terminal:0x6001:2", "--content", "--lines", "2", "--json").Json();
+
+        Assert.Equal("  ready on http://localhost:5173\n  watching for changes", json.GetProperty("data").GetProperty("content").GetString());
+        Assert.False(cli.Run("tab", "show", "terminal:0x6001:2", "--json").Json().GetProperty("data").TryGetProperty("content", out _));
     }
 
     [Fact]

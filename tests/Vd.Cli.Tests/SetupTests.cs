@@ -25,12 +25,61 @@ public sealed class SetupTests : IDisposable
         Assert.Contains("Load unpacked", browsers[0].GetProperty("nextStep").GetString());
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(_cli.Setup.Registry[EdgeHostKey]));
-        Assert.Equal(@"C:\tools\vd.exe", manifest.RootElement.GetProperty("path").GetString());
+        Assert.Equal(Path.Combine(HostDirectory, "vd-host.cmd"), manifest.RootElement.GetProperty("path").GetString());
         Assert.Equal($"chrome-extension://{BrowserSetup.ChromiumExtensionId}/", manifest.RootElement.GetProperty("allowed_origins")[0].GetString());
 
         var extension = Path.Combine(_cli.Setup.DataDirectory, "extension", "chromium");
         Assert.True(File.Exists(Path.Combine(extension, "manifest.json")));
         Assert.True(File.Exists(Path.Combine(extension, "background.js")));
+    }
+
+    private string HostDirectory => Directory.GetDirectories(Path.Combine(_cli.Setup.DataDirectory, "host")).Single();
+
+    [Fact]
+    public void Browsers_run_a_copy_of_vd_so_tool_updates_are_not_blocked()
+    {
+        Assert.Equal(0, _cli.Run("setup", "edge", "--no-open").ExitCode);
+
+        // Only vd's own files are copied; a tool install has no vd.exe, so a launcher runs vd.dll with dotnet.
+        Assert.True(File.Exists(Path.Combine(HostDirectory, "vd.dll")));
+        Assert.True(File.Exists(Path.Combine(HostDirectory, "de", "Spectre.Console.Cli.resources.dll")));
+        Assert.False(File.Exists(Path.Combine(HostDirectory, "notes.txt")));
+        Assert.Equal("@\"C:\\dotnet\\dotnet.exe\" \"%~dp0vd.dll\" %*\r\n", File.ReadAllText(Path.Combine(HostDirectory, "vd-host.cmd")));
+    }
+
+    [Fact]
+    public void Setup_replaces_host_copies_of_other_versions()
+    {
+        var old = Path.Combine(_cli.Setup.DataDirectory, "host", "0.1.0");
+        Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "vd.dll"), "old");
+
+        _cli.Run("setup", "edge", "--no-open");
+
+        Assert.False(Directory.Exists(old));
+    }
+
+    [Fact]
+    public void Setup_restarts_a_host_left_over_from_another_vd_version()
+    {
+        var edge = _cli.Bridge.AddBrowser("edge");
+        edge.HostVersion = "0.1.0";
+
+        var result = _cli.Run("setup", "edge", "--no-wait", "--json");
+
+        Assert.Equal([4242], _cli.Setup.StoppedHosts);
+        Assert.Contains("reconnects within a minute", result.Json().GetProperty("data").GetProperty("browsers")[0].GetProperty("nextStep").GetString());
+        Assert.Empty(_cli.Setup.Launches);
+    }
+
+    [Fact]
+    public void Setup_restarts_a_current_host_that_runs_from_the_install_and_locks_it()
+    {
+        _cli.Bridge.AddBrowser("edge").HostDirectory = @"C:\Users\x\.dotnet\tools\.store\virtualdesktopcli\0.2.0\";
+
+        _cli.Run("setup", "edge", "--no-wait");
+
+        Assert.Equal([4242], _cli.Setup.StoppedHosts);
     }
 
     [Fact]
@@ -87,7 +136,7 @@ public sealed class SetupTests : IDisposable
     [Fact]
     public void Connected_browsers_are_left_alone()
     {
-        _cli.Bridge.AddBrowser("edge");
+        _cli.Bridge.AddBrowser("edge").HostDirectory = new BrowserSetup(_cli.Setup).HostDirectory;
 
         var result = _cli.Run("setup", "edge", "--no-wait");
 

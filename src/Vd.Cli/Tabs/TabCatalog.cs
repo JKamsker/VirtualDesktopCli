@@ -7,10 +7,14 @@ using Vd.Cli.Tabs.Terminal;
 namespace Vd.Cli.Tabs;
 
 /// <summary>Collects tabs from connected browsers and Windows Terminal and places them on desktops.</summary>
-public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, ITerminalTabs terminal, CliRuntime runtime)
+public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, ITerminalTabs terminal, IWindowHints hints, CliRuntime runtime)
 {
     /// <param name="app">Only this app's tabs (a <see cref="TabApps"/> key), or all when null.</param>
-    public TabSnapshot Load(string? app = null)
+    /// <param name="warnUnconnected">
+    /// Warn about running browsers without the extension. Listing warns because tabs are missing from
+    /// the output; commands that act on a selector only mention it when nothing matches.
+    /// </param>
+    public TabSnapshot Load(string? app = null, bool warnUnconnected = false)
     {
         var windows = shell.GetWindows();
         List<BrowserSession> sessions = app == TabApps.Terminal ? [] : LoadBrowsers(windows, app);
@@ -19,8 +23,17 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
         if (app is null or TabApps.Terminal)
             tabs.AddRange(LoadTerminal(windows));
 
-        WarnAboutUnconnectedBrowsers(windows, sessions, app);
-        return new TabSnapshot(tabs, sessions, windows);
+        var unconnected = UnconnectedBrowsers(windows, sessions, app);
+        if (warnUnconnected)
+        {
+            foreach (var browser in unconnected)
+            {
+                runtime.Warn($"{browser.DisplayName} is running, but its vd extension is not connected, so its tabs are missing. "
+                    + $"Run 'vd setup {browser.Key}'.");
+            }
+        }
+
+        return new TabSnapshot(tabs, sessions, windows, unconnected.Select(b => b.Key).ToList());
     }
 
     private List<BrowserSession> LoadBrowsers(IReadOnlyList<WindowInfo> windows, string? app)
@@ -51,8 +64,9 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
                 .ToList();
 
             var byHandle = windows.ToDictionary(w => w.Handle);
-            var matched = BrowserWindowMatcher.Match(list.Windows, candidates)
-                .ToDictionary(m => m.Key, m => byHandle[m.Value]);
+            var pairs = BrowserWindowMatcher.Match(list.Windows, candidates, hints.Get(connection.Info.Browser));
+            hints.Remember(connection.Info.Browser, pairs);
+            var matched = pairs.ToDictionary(m => m.Key, m => byHandle[m.Value]);
             taken.UnionWith(matched.Values.Select(w => w.Handle));
 
             runtime.Trace($"tab bridge: {connection.Info.Browser}: {list.Windows.Count} windows, {matched.Count} matched to handles");
@@ -96,13 +110,16 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
 
     private IEnumerable<TabInfo> LoadTerminal(IReadOnlyList<WindowInfo> windows)
     {
+        var current = shell.CurrentDesktopId();
         foreach (var window in windows.Where(w => w.ProcessName.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)))
         {
             var tabs = terminal.GetTabs(window.Handle);
             if (tabs.Count == 0)
             {
-                // Tab row hidden: the window is its own single tab.
-                yield return new TabInfo(TerminalId(window, 0), TabApps.Terminal, 0, window.Title, null, true, false, null, window);
+                // On the current desktop: the tab row is hidden and the window is its single tab.
+                // Elsewhere Terminal exposes nothing, so only the active tab (the window title) is known.
+                var partial = window.DesktopId != current && !window.IsOnAllDesktops;
+                yield return new TabInfo(TerminalId(window, 0), TabApps.Terminal, 0, window.Title, null, true, false, null, window, Partial: partial);
                 continue;
             }
 
@@ -114,19 +131,14 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
     /// <summary>terminal:0x1A2B:2 = second tab of that window (1-based, as the tab row shows them).</summary>
     public static string TerminalId(WindowInfo window, int index) => $"{TabApps.Terminal}:{window.HandleHex}:{index + 1}";
 
-    private void WarnAboutUnconnectedBrowsers(IReadOnlyList<WindowInfo> windows, IReadOnlyList<BrowserSession> sessions, string? app)
+    private static List<TabApps.App> UnconnectedBrowsers(IReadOnlyList<WindowInfo> windows, IReadOnlyList<BrowserSession> sessions, string? app)
     {
         var connected = sessions.Select(s => s.Connection.Info.Browser).ToHashSet();
-        var running = windows
+        return windows
             .Select(w => TabApps.ByProcess(w.ProcessName))
             .OfType<TabApps.App>()
-            .Where(a => a.Key != TabApps.Terminal && (app is null || a.Key == app))
-            .DistinctBy(a => a.Key);
-
-        foreach (var browser in running.Where(a => !connected.Contains(a.Key)))
-        {
-            runtime.Warn($"{browser.DisplayName} is running, but its vd extension is not connected, so its tabs are missing. "
-                + $"Run 'vd setup {browser.Key}'.");
-        }
+            .Where(a => a.Key != TabApps.Terminal && (app is null || a.Key == app) && !connected.Contains(a.Key))
+            .DistinctBy(a => a.Key)
+            .ToList();
     }
 }

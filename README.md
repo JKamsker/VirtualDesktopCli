@@ -77,7 +77,8 @@ vd
 ├── tab (t)                  List browser and Windows Terminal tabs, and move them across desktops
 │   ├── list (ls) [TAB]              default for `vd tab`  [--app A] [--desktop D] [--group-by KEY]
 │   ├── move (mv) <TAB> <DESKTOP>    [--all] [--new-window] [--follow]
-│   ├── show <TAB>
+│   ├── show <TAB>                   [--content [--lines N]]   (what a Terminal tab is doing)
+│   ├── rename (name) <TAB> [TITLE]  [--clear]   (Windows Terminal tabs)
 │   ├── focus (go) <TAB>             switch to its desktop and bring it up
 │   └── close <TAB>                  DESTRUCTIVE  [--all] [--yes]   (browser tabs only)
 ├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
@@ -90,7 +91,7 @@ vd
 |---|---|
 | `DESKTOP` | 1-based number · GUID · `current` `next` `prev` `first` `last` · exact name · unique part of a name |
 | `WINDOW` | `active` (foreground window) · handle `0x1A2B` or decimal · `pid:1234` · `proc:chrome` · `title:Inbox` · any other text = title contains |
-| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
+| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`), or several ids separated by commas (`edge:1,edge:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
 
 If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. If a `WINDOW` or `TAB` selector matches several items, the commands that change something refuse unless you pass `--all`.
 
@@ -102,11 +103,17 @@ The keywords win over names. A desktop literally named `next` has to be addresse
 
 Windows can only move whole windows between desktops. To move a tab, `vd` asks the browser to put it in a window first, then moves that window.
 
-| App | How vd sees tabs | list | move | focus | close |
-|---|---|---|---|---|---|
-| Edge, Chrome, Brave | the *vd tabs bridge* extension | ✓ | ✓ | ✓ | ✓ |
-| Firefox | the same extension, signed for Firefox | ✓ | ✓ | ✓ | ✓ |
-| Windows Terminal | UI Automation (no setup) | ✓ | whole window only | ✓ | – |
+| App | How vd sees tabs | list | move | focus | close | rename |
+|---|---|---|---|---|---|---|
+| Edge, Chrome, Brave | the *vd tabs bridge* extension | ✓ | ✓ | ✓ | ✓ | – |
+| Firefox | the same extension, signed for Firefox | ✓ | ✓ | ✓ | ✓ | – |
+| Windows Terminal | UI Automation (no setup) | ✓ | whole window only | ✓ | – | ✓ |
+
+**Windows Terminal specifics:**
+- **Tabs on other desktops:** Terminal only shows its tabs to other programs while the window is on the current desktop. For Terminal windows elsewhere, `vd tab list` shows the active tab, marked `(+hidden?)` (`"partial": true` in JSON).
+- **Renaming** goes through the tab's own *Rename tab* menu: `vd tab rename terminal:0x1A2B:2 "sandbox dev server"`. `--clear` gives the title back to the shell.
+- **Reading:** `vd tab show <tab> --content` shows the tab's last lines, i.e. its folder and recent commands. To read a background tab, `vd` selects it for a moment and then restores the previous selection.
+- **Off-desktop windows:** renaming or reading a tab in a window on another desktop asks you to switch to that desktop first.
 
 `vd tab move` picks the least disruptive way:
 1. If the target desktop already has a window of that browser, the tabs are added to it. `--new-window` turns this off.
@@ -121,7 +128,7 @@ Tab groups are recreated in the target window. Private and normal tabs never sha
 vd setup                # every installed browser; or: vd setup edge firefox
 ```
 
-`vd setup` copies the extension to `%LOCALAPPDATA%\vd\extension` and registers `vd` as its native-messaging host under `HKCU`. Browsers never let a program install an extension silently, so `vd setup` asks each browser in the friendliest way it allows, then waits until the extension connects:
+`vd setup` copies the extension to `%LOCALAPPDATA%\vd\extension` and registers `vd` as its native-messaging host under `HKCU`. The browser runs a copy of `vd` from `%LOCALAPPDATA%\vd\host\<version>` rather than the installed tool, so `dotnet tool update` is never blocked by a running browser. After an update, `vd` warns that the browser's helper is outdated, and `vd setup` restarts it. The extension reconnects within a minute. Browsers never let a program install an extension silently, so `vd setup` asks each browser in the friendliest way it allows, then waits until the extension connects:
 
 | Browser | What `vd setup` does | What you do |
 |---|---|---|
@@ -135,6 +142,15 @@ vd setup                # every installed browser; or: vd setup edge firefox
 The store route turns on once the extension is listed: set `BrowserSetup.EdgeStoreId` / `ChromeStoreId` to the store-assigned ids. The native host then accepts those ids alongside the unpacked one.
 
 **Privacy:** the extension can read every tab's title and URL. It talks only to the `vd.exe` the browser starts on this machine. That process talks only to `vd` commands run by the same Windows user, over a named pipe restricted to that user. Nothing is sent anywhere else.
+
+## Agent skill: organize-desktops
+
+[`skills/organize-desktops`](skills/organize-desktops/SKILL.md) is a Claude skill built on `vd`. It works like this:
+1. It takes a snapshot of all desktops, windows and tabs.
+2. It proposes named desktops per project or topic, as an ASCII map with a numbered change list. You can say how many desktops you want, and whether existing ones may be renamed or repurposed.
+3. After you accept or adjust the plan, it creates the desktops, moves windows and tabs, and names generic Terminal tabs after what they do.
+
+To use it, copy the folder to `~/.claude/skills/`, then ask Claude to "sort my desktops".
 
 ## Flags, environment and precedence
 

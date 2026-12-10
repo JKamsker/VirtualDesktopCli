@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: sorts-messy-desktops
+expected_outcome: |
+  Takes a snapshot of all desktops, windows and tabs with vd, then presents a proposed grouping as an ASCII map (one block per desktop) with a numbered change list and stated assumptions, and stops to ask for approval without changing anything.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: respects-desktop-limit-no-rename
+expected_outcome: |
+  Proposes a layout with at most 4 desktops that keeps every existing desktop's name and purpose, merging groups to fit instead of dropping items. If the existing desktops alone already exceed the limit, it points out the conflict and asks how to resolve it rather than removing desktops. Waits for approval before changing anything.

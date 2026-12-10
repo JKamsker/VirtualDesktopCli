@@ -33,6 +33,7 @@ public static class Program
         services.AddSingleton<ITabBridge, PipeTabBridge>();
         services.AddSingleton<ITerminalTabs, UiaTerminalTabs>();
         services.AddSingleton<ISetupEnvironment, SystemSetupEnvironment>();
+        services.AddSingleton<IWindowHints, FileWindowHints>();
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config => Configure(config, runtime));
@@ -159,8 +160,14 @@ public static class Program
                 .WithExample("tab", "move", "edge:1234", "3", "--new-window");
 
             tab.AddCommand<TabShowCommand>("show").WithData("tab show")
-                .WithDescription("Show one tab's URL, window and desktop")
-                .WithExample("tab", "show", "active");
+                .WithDescription("Show one tab's URL, window and desktop; --content shows what a Terminal tab is doing")
+                .WithExample("tab", "show", "active")
+                .WithExample("tab", "show", "terminal:0x40E0E:2", "--content");
+
+            tab.AddCommand<TabRenameCommand>("rename").WithAlias("name").WithData("tab rename")
+                .WithDescription("Rename a Windows Terminal tab, e.g. after what runs in it")
+                .WithExample("tab", "rename", "terminal:0x40E0E:2", "sandbox dev server")
+                .WithExample("tab", "rename", "terminal:0x40E0E:2", "--clear");
 
             tab.AddCommand<TabFocusCommand>("focus").WithAlias("go").WithData("tab focus")
                 .WithDescription("Switch to the tab's desktop and bring the tab to the front")

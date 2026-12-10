@@ -20,9 +20,17 @@ public sealed record TabInfo(
     IBrowserConnection? Connection = null,
     int? TabId = null,
     int? BrowserWindowId = null,
-    bool Incognito = false)
+    bool Incognito = false,
+    bool Partial = false)
 {
     public bool IsTerminal => App == TabApps.Terminal;
+
+    /// <summary>
+    /// Set for a Terminal window on another desktop: Terminal only exposes its tabs while the window is on
+    /// the current desktop, so this entry is the window's active tab and other tabs may be hidden.
+    /// </summary>
+    public const string PartialReason =
+        "Windows Terminal only shows its tabs to other programs while the window is on the current desktop";
 
     /// <summary>Host without "www." for web pages, "scheme:" for anything else (edge:, file:, about:).</summary>
     public string? Domain
@@ -42,4 +50,9 @@ public sealed record TabInfo(
 public sealed record BrowserSession(IBrowserConnection Connection, BrowserTabs Tabs, IReadOnlyDictionary<int, WindowInfo> Windows);
 
 /// <summary>Everything a tab command needs, read once per invocation.</summary>
-public sealed record TabSnapshot(IReadOnlyList<TabInfo> Tabs, IReadOnlyList<BrowserSession> Browsers, IReadOnlyList<WindowInfo> Windows);
+/// <param name="Unconnected">Running browsers (app keys) whose extension is not connected, so their tabs are missing.</param>
+public sealed record TabSnapshot(
+    IReadOnlyList<TabInfo> Tabs,
+    IReadOnlyList<BrowserSession> Browsers,
+    IReadOnlyList<WindowInfo> Windows,
+    IReadOnlyList<string> Unconnected);

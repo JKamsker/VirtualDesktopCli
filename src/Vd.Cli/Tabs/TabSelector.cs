@@ -24,7 +24,7 @@ public sealed record TabQuery(TabQueryKind Kind, string Value, nint Handle = 0);
 public static class TabSelector
 {
     public const string Syntax =
-        "active, an id from 'vd tab list' (edge:123), domain:HOST, url:TEXT, title:TEXT, group:NAME, window:HANDLE, or text in the title or URL";
+        "active, ids from 'vd tab list' (edge:123 or edge:1,edge:2), domain:HOST, url:TEXT, title:TEXT, group:NAME, window:HANDLE, or text in the title or URL";
 
     public static TabQuery Parse(string token)
     {
@@ -66,6 +66,9 @@ public static class TabSelector
 
     public static IReadOnlyList<TabInfo> Resolve(string token, TabSnapshot snapshot, nint foreground)
     {
+        if (IdList(token) is { } ids)
+            return ids.SelectMany(id => Resolve(id, snapshot, foreground)).Distinct().ToList();
+
         var query = Parse(token);
         var tabs = snapshot.Tabs;
         var matches = query.Kind switch
@@ -89,6 +92,11 @@ public static class TabSelector
         var hint = query.Kind == TabQueryKind.Active
             ? "The foreground window is not a connected browser or Terminal window."
             : "Run 'vd tab list' to see tabs and ids.";
+        if (snapshot.Unconnected.Count > 0)
+        {
+            var names = string.Join(" and ", snapshot.Unconnected.Select(TabApps.DisplayName));
+            hint += $" {names} {(snapshot.Unconnected.Count == 1 ? "is" : "are")} running without the vd extension, so {(snapshot.Unconnected.Count == 1 ? "its" : "their")} tabs were not searched; run 'vd setup'.";
+        }
         throw CliException.NotFound($"No tab matches '{token}'.", hint);
     }
 
@@ -96,13 +104,22 @@ public static class TabSelector
     public static IReadOnlyList<TabInfo> ResolveTargets(string token, TabSnapshot snapshot, nint foreground, bool allowMany)
     {
         var matches = Resolve(token, snapshot, foreground);
-        if (matches.Count == 1 || allowMany)
+
+        // A list of ids already names every tab, so it needs no --all.
+        if (matches.Count == 1 || allowMany || IdList(token) is not null)
             return matches;
 
         var preview = string.Join(", ", matches.Take(5).Select(t => $"{t.Id} '{WindowFormat.Truncate(t.Title, 30)}'"));
         throw CliException.Usage(
             $"'{token}' matches {matches.Count} tabs: {preview}{(matches.Count > 5 ? ", …" : string.Empty)}.",
             "Use an id from 'vd tab list', or pass --all to act on every match.");
+    }
+
+    /// <summary>"edge:1,edge:2" selects exactly those tabs. Only id lists split on commas; titles may contain them.</summary>
+    private static string[]? IdList(string token)
+    {
+        var parts = token.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 1 && parts.All(p => Parse(p).Kind == TabQueryKind.Id) ? parts : null;
     }
 
     private static string StripWww(string host) => host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;

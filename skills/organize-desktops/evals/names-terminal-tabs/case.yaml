@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: names-terminal-tabs
+expected_outcome: |
+  Reads the content of generic Terminal tabs on the current desktop, proposes names based on their working folder or running command, lists Terminal tabs it cannot read (other desktops) as follow-ups instead of guessing, accurately reports whether any Jira (atlassian.net) tabs are open and proposes a desktop for them only if they exist, and waits for approval.

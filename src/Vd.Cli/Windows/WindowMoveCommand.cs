@@ -54,6 +54,7 @@ public sealed class WindowMoveCommand(IVirtualDesktopShell shell, CliRuntime run
             return ExitCodes.Success;
         }
 
+        var origin = shell.CurrentDesktopId();
         foreach (var w in toMove)
         {
             runtime.Trace($"moving {w.HandleHex} ({w.ProcessName}) to desktop {desktop.Number}");
@@ -62,6 +63,8 @@ public sealed class WindowMoveCommand(IVirtualDesktopShell shell, CliRuntime run
 
         if (settings.Follow && !desktop.IsCurrent)
             shell.SwitchToDesktop(desktop.Id, animate: true);
+        else if (!settings.Follow)
+            shell.ReturnTo(origin);
 
         runtime.Done(result, $"Moved {WindowFormat.Subject(toMove)} to desktop {DesktopFormat.Label(desktop)}"
             + WindowFormat.Itemize(toMove));

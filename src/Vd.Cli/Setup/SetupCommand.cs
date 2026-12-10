@@ -66,10 +66,24 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
         if (settings.Remove)
             return RemoveAll(targets, settings);
 
+        var restarted = new HashSet<string>();
         if (!settings.DryRun)
         {
+            setup.InstallHost();
             foreach (var target in targets)
                 setup.Install(target);
+
+            // A host of another vd version, or one running outside the setup copy (and so locking the
+            // install), keeps running until the browser restarts it. Stopping it makes the extension
+            // reconnect within a minute, and the browser then starts the new copy.
+            foreach (var outdated in bridge.Connect().Where(c => !setup.IsCurrentHost(c.Info) && targets.Any(t => t.Browser == c.Info.Browser)))
+            {
+                setup.StopHost(outdated.Info.HostProcessId);
+                restarted.Add(outdated.Info.Browser);
+            }
+
+            if (restarted.Count > 0)
+                setup.RemoveOtherHosts(attempts: 10);
         }
 
         var connected = ConnectedVersions();
@@ -81,17 +95,28 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
 
         foreach (var target in targets.Where(t => !connected.ContainsKey(t.Browser)))
         {
+            if (restarted.Contains(target.Browser))
+            {
+                if (canWait && WaitFor(target, "reconnect to the updated helper", cancellationToken) is { } updated)
+                    connected[target.Browser] = updated;
+                continue;
+            }
+
             if (!interactive)
                 continue;
 
             if (Ask(target))
                 opened.Add(target.Browser);
 
-            if (canWait && opened.Contains(target.Browser) && WaitFor(target, cancellationToken) is { } version)
-                connected[target.Browser] = version;
+            if (canWait && opened.Contains(target.Browser))
+            {
+                runtime.Err.MarkupLine($"[bold]{TabApps.DisplayName(target.Browser)}:[/] {Markup.Escape(Instructions(target, opened: true))}");
+                if (WaitFor(target, "connect", cancellationToken) is { } version)
+                    connected[target.Browser] = version;
+            }
         }
 
-        var statuses = targets.Select(t => Status(t, connected, opened.Contains(t.Browser), settings.DryRun)).ToList();
+        var statuses = targets.Select(t => Status(t, connected, opened.Contains(t.Browser), restarted.Contains(t.Browser), settings.DryRun)).ToList();
         Render(new Result("setup", settings.DryRun, setup.HostExecutable, statuses), settings);
         return ExitCodes.Success;
     }
@@ -112,8 +137,10 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
         return ExitCodes.Success;
     }
 
+    /// <summary>Browsers whose extension talks to a host of this vd version.</summary>
     private Dictionary<string, string> ConnectedVersions() =>
         bridge.Connect()
+            .Where(c => setup.IsCurrentHost(c.Info))
             .GroupBy(c => c.Info.Browser)
             .ToDictionary(g => g.Key, g => g.First().Info.ExtensionVersion);
 
@@ -145,14 +172,13 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
         return true;
     }
 
-    private string? WaitFor(SetupTarget target, CancellationToken cancellationToken)
+    private string? WaitFor(SetupTarget target, string what, CancellationToken cancellationToken)
     {
         var name = TabApps.DisplayName(target.Browser);
-        runtime.Err.MarkupLine($"[bold]{name}:[/] {Markup.Escape(Instructions(target, opened: true))}");
         var deadline = DateTime.UtcNow + WaitLimit;
         string? version = null;
 
-        runtime.Err.Status().Start($"Waiting for {name} to connect (Ctrl+C to stop waiting)…", _ =>
+        runtime.Err.Status().Start($"Waiting for {name} to {what} (Ctrl+C to stop waiting)…", _ =>
         {
             while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
             {
@@ -169,9 +195,12 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
         return version;
     }
 
-    private BrowserStatus Status(SetupTarget target, IReadOnlyDictionary<string, string> connected, bool opened, bool dryRun)
+    private BrowserStatus Status(SetupTarget target, IReadOnlyDictionary<string, string> connected, bool opened, bool restarted, bool dryRun)
     {
         var isConnected = connected.TryGetValue(target.Browser, out var version);
+        var next = isConnected ? null
+            : restarted ? "Updated the helper; the extension reconnects within a minute (nothing to do)."
+            : Instructions(target, opened && !dryRun);
         return new BrowserStatus(
             target.Browser,
             setup.IsInstalled(target),
@@ -182,7 +211,7 @@ public sealed class SetupCommand(BrowserSetup setup, ITabBridge bridge, ITermina
             opened,
             setup.ExtensionDirectory(target.Flavor),
             setup.HostManifestPath(target.Flavor),
-            isConnected ? null : Instructions(target, opened && !dryRun));
+            next);
     }
 
     private string Instructions(SetupTarget target, bool opened)

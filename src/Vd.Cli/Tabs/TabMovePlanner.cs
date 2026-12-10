@@ -34,7 +34,10 @@ public static class TabMovePlanner
     {
         var steps = new List<TabMoveStep>();
         var skipped = new List<SkippedTab>();
-        var alreadyThere = tabs.Where(t => t.Window?.DesktopId == desktop.Id && t.Window is { IsOnAllDesktops: false }).ToList();
+        // With --new-window, tabs already on the desktop still move: into their own window there.
+        var alreadyThere = newWindow
+            ? []
+            : tabs.Where(t => t.Window?.DesktopId == desktop.Id && t.Window is { IsOnAllDesktops: false }).ToList();
         var pending = tabs.Except(alreadyThere).ToList();
 
         foreach (var window in pending.Where(t => t.IsTerminal).GroupBy(t => t.Window!.Handle))

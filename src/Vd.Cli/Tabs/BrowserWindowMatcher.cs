@@ -7,7 +7,7 @@ namespace Vd.Cli.Tabs;
 /// <summary>
 /// Links browser windows (extension ids) to top-level windows (handles). Extensions cannot see
 /// window handles, but a browser window's title starts with its active tab's title
-/// ("Inbox - Outlook - Microsoft Edge"); window bounds break ties between equal titles.
+/// ("Inbox - Outlook - Microsoft Edge"); remembered pairs and window bounds break ties between equal titles.
 /// A window that stays ambiguous is left unmatched rather than guessed, because a wrong match
 /// would move the wrong window.
 /// </summary>
@@ -18,7 +18,9 @@ public static class BrowserWindowMatcher
 
     public sealed record Candidate(nint Handle, string Title, WindowFrame? Frame);
 
-    public static IReadOnlyDictionary<int, nint> Match(IReadOnlyList<BrowserWindow> windows, IReadOnlyList<Candidate> candidates)
+    /// <param name="hints">Pairs remembered from earlier runs (<see cref="IWindowHints"/>); used only while the title still fits.</param>
+    public static IReadOnlyDictionary<int, nint> Match(
+        IReadOnlyList<BrowserWindow> windows, IReadOnlyList<Candidate> candidates, IReadOnlyDictionary<int, nint>? hints = null)
     {
         var options = windows.ToDictionary(
             w => w.Id,
@@ -26,6 +28,18 @@ public static class BrowserWindowMatcher
 
         var matched = new Dictionary<int, nint>();
         var taken = new HashSet<nint>();
+
+        // Pass 0: remembered pairs that still fit. Two windows claiming one handle means the hint is stale.
+        var confirmed = (hints ?? new Dictionary<int, nint>())
+            .Where(h => options.TryGetValue(h.Key, out var list) && list.Any(c => c.Handle == h.Value))
+            .GroupBy(h => h.Value)
+            .Where(g => g.Count() == 1)
+            .Select(g => g.Single());
+        foreach (var (id, handle) in confirmed)
+        {
+            matched[id] = handle;
+            taken.Add(handle);
+        }
 
         // Pass 1: repeatedly take windows whose only remaining candidate is not also
         // the only candidate of another window (two windows, one handle: no way to tell).

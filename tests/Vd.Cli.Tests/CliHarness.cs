@@ -5,6 +5,7 @@ using Spectre.Console.Cli;
 using Spectre.Console.Testing;
 using Vd.Cli.Common;
 using Vd.Cli.Shell;
+using Vd.Cli.Tabs;
 using Vd.Cli.Tabs.Bridge;
 using Vd.Cli.Tabs.Setup;
 using Vd.Cli.Tabs.Terminal;
@@ -32,6 +33,8 @@ internal sealed class CliHarness
 
     public FakeSetupEnvironment Setup { get; } = new();
 
+    public FakeWindowHints Hints { get; } = new();
+
     /// <summary>Simulates stdin/stderr being terminals. False by default, like CI.</summary>
     public bool CanPrompt { get; init; }
 
@@ -48,6 +51,7 @@ internal sealed class CliHarness
         services.AddSingleton<ITabBridge>(Bridge);
         services.AddSingleton<ITerminalTabs>(Terminal);
         services.AddSingleton<ISetupEnvironment>(Setup);
+        services.AddSingleton<IWindowHints>(Hints);
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config =>

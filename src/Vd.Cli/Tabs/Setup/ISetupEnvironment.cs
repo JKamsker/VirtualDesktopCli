@@ -16,8 +16,17 @@ public interface ISetupEnvironment
     /// <summary>The extension sources shipped next to vd.exe.</summary>
     string ExtensionSourceDirectory { get; }
 
-    /// <summary>The executable browsers start as the native host.</summary>
-    string HostExecutable { get; }
+    /// <summary>The folder vd runs from; setup copies it so the browser never locks the install.</summary>
+    string HostSourceDirectory { get; }
+
+    /// <summary>dotnet.exe for framework-dependent installs (no vd.exe next to vd.dll), else null.</summary>
+    string? DotnetExecutable { get; }
+
+    /// <summary>This vd's version; names the host copy's folder.</summary>
+    string Version { get; }
+
+    /// <summary>Stops a native host process (it reported its own id) so the browser starts the new copy.</summary>
+    void StopHost(int processId);
 
     /// <summary>Full path of an installed browser (from App Paths), or null.</summary>
     string? FindBrowser(string executableName);
@@ -44,12 +53,43 @@ internal sealed partial class SystemSetupEnvironment : ISetupEnvironment
 
     public string ExtensionSourceDirectory { get; } = Path.Combine(AppContext.BaseDirectory, "extension");
 
-    // For a global tool this is the shim in ~/.dotnet/tools, which keeps its path across updates.
-    // Under `dotnet vd.dll` the process is dotnet.exe, so fall back to the apphost next to the dll.
-    public string HostExecutable { get; } =
-        Environment.ProcessPath is { } path && Path.GetFileName(path).Equals("vd.exe", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : Path.Combine(AppContext.BaseDirectory, "vd.exe");
+    public string HostSourceDirectory { get; } = AppContext.BaseDirectory;
+
+    // A tool install has only vd.dll (its vd.exe shim lives elsewhere and points back into the
+    // install), so the host copy needs dotnet.exe: the runtime directory is dotnet\shared\<fx>\<version>.
+    public string? DotnetExecutable
+    {
+        get
+        {
+            var root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+            var dotnet = Path.Combine(root, "dotnet.exe");
+            return File.Exists(dotnet) ? dotnet : null;
+        }
+    }
+
+    public string Version => Common.CliVersion.Current;
+
+    public void StopHost(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+
+            // Only ever a vd host: vd.exe, or dotnet.exe running vd.dll for tool installs.
+            if (process.ProcessName is "vd" or "dotnet")
+            {
+                process.Kill();
+                process.WaitForExit(TimeSpan.FromSeconds(3));
+            }
+        }
+        catch (ArgumentException)
+        {
+            // Already gone.
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
 
     public string? FindBrowser(string executableName)
     {

@@ -10,6 +10,7 @@ public sealed class CliRuntime
 {
     private readonly IConsoleFactory _consoles;
     private readonly List<string> _warnings = [];
+    private readonly HashSet<string> _shownWarnings = [];
 
     public CliRuntime(IConsoleFactory consoles)
     {
@@ -72,9 +73,15 @@ public sealed class CliRuntime
     public void Fail(JsonError error, string? diagnosticLog) =>
         WriteEnvelope(new JsonEnvelope(false, null, error, Meta(diagnosticLog)));
 
-    /// <summary>Warnings go to meta.warnings in JSON mode and to stderr in human mode.</summary>
+    /// <summary>
+    /// Warnings go to meta.warnings in JSON mode and to stderr in human mode. Each distinct
+    /// message is shown once, even when a polling loop runs into the same condition again.
+    /// </summary>
     public void Warn(string message)
     {
+        if (!_shownWarnings.Add(message))
+            return;
+
         if (IsJson)
             _warnings.Add(message);
         else if (!Quiet)

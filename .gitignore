@@ -9,3 +9,6 @@ TestResults/
 extension/*.xpi
 extension-dist/
 publish/
+
+# Skill test runs
+skills/*-workspace/

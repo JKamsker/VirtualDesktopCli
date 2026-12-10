@@ -9,7 +9,7 @@
     <AssemblyName>vd</AssemblyName>
     <RootNamespace>Vd.Cli</RootNamespace>
     <!-- Local default; the release workflow overrides it from the git tag (v1.2.3 -> 1.2.3). -->
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
@@ -26,6 +26,15 @@
     <RepositoryUrl>https://github.com/JKamsker/VirtualDesktopCli</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The tabs extension ships with the tool; 'vd setup' copies it to %LOCALAPPDATA%\vd\extension.
+         Release builds also carry the Mozilla-signed vd-tabs-firefox.xpi, which only exists after signing. -->
+    <None Include="..\..\extension\background.js;..\..\extension\manifest.*.json;..\..\extension\*.xpi"
+          Link="extension\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />

@@ -1,0 +1,191 @@
+using System.Text.Json;
+using Vd.Cli.Common;
+
+namespace Vd.Cli.Tabs.Setup;
+
+public enum ExtensionFlavor
+{
+    Chromium,
+    Firefox,
+}
+
+/// <summary>How the extension gets into a browser. Browsers never let a tool install one silently.</summary>
+public enum InstallRoute
+{
+    /// <summary>Store listing: an external-extension registry entry makes the browser offer it on next start.</summary>
+    Store,
+
+    /// <summary>No store listing: the user loads the folder with Developer mode's "Load unpacked".</summary>
+    Unpacked,
+
+    /// <summary>Firefox with a Mozilla-signed .xpi: opening it shows Firefox's install prompt.</summary>
+    SignedAddOn,
+
+    /// <summary>Firefox without a signed .xpi: a temporary add-on that lasts until Firefox restarts.</summary>
+    TemporaryAddOn,
+}
+
+/// <summary>A browser vd can register its native host with.</summary>
+/// <param name="ExternalExtensionsRoot">Where the browser looks for store extensions offered by other programs.</param>
+/// <param name="StoreId">The extension's id in this browser's store, once it is listed there.</param>
+public sealed record SetupTarget(
+    string Browser,
+    ExtensionFlavor Flavor,
+    string Executable,
+    string RegistryRoot,
+    string ExtensionsPage,
+    string? ExternalExtensionsRoot = null,
+    string? StoreId = null,
+    string? StoreUpdateUrl = null,
+    string? StorePage = null)
+{
+    public string RegistryKey => RegistryRoot + BrowserSetup.HostName;
+
+    public string? ExternalExtensionKey => ExternalExtensionsRoot is null || StoreId is null ? null : ExternalExtensionsRoot + StoreId;
+}
+
+/// <summary>
+/// Installs the pieces the browser needs to start vd as a native host: the extension files,
+/// a host manifest naming vd.exe and the allowed extensions, and an HKCU key pointing at that manifest.
+/// </summary>
+public sealed class BrowserSetup(ISetupEnvironment env)
+{
+    public const string HostName = "com.jkamsker.vd";
+
+    /// <summary>Fixed by the "key" in extension/manifest.chromium.json; a test keeps the two in sync.</summary>
+    public const string ChromiumExtensionId = "pnhelfhijkfnpojlfgdmchjpcamdccpg";
+
+    public const string FirefoxExtensionId = "vd-tabs@jkamsker.github.io";
+
+    /// <summary>Set once the extension is listed in Microsoft Edge Add-ons; switches Edge to <see cref="InstallRoute.Store"/>.</summary>
+    public const string? EdgeStoreId = null;
+
+    /// <summary>Set once the extension is listed in the Chrome Web Store; switches Chrome to <see cref="InstallRoute.Store"/>.</summary>
+    public const string? ChromeStoreId = null;
+
+    public const string ReleasesUrl = "https://github.com/JKamsker/VirtualDesktopCli/releases/latest";
+
+    public const string SignedAddOnFile = "vd-tabs-firefox.xpi";
+
+    public static readonly IReadOnlyList<SetupTarget> Targets =
+    [
+        new("edge", ExtensionFlavor.Chromium, "msedge.exe", @"Software\Microsoft\Edge\NativeMessagingHosts\", "edge://extensions/",
+            @"Software\Microsoft\Edge\Extensions\", EdgeStoreId, "https://edge.microsoft.com/extensionwebstorebase/v1/crx",
+            $"https://microsoftedge.microsoft.com/addons/detail/{EdgeStoreId}"),
+        new("chrome", ExtensionFlavor.Chromium, "chrome.exe", @"Software\Google\Chrome\NativeMessagingHosts\", "chrome://extensions/",
+            @"Software\Google\Chrome\Extensions\", ChromeStoreId, "https://clients2.google.com/service/update2/crx",
+            $"https://chromewebstore.google.com/detail/{ChromeStoreId}"),
+        new("brave", ExtensionFlavor.Chromium, "brave.exe", @"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\", "brave://extensions/"),
+        new("firefox", ExtensionFlavor.Firefox, "firefox.exe", @"Software\Mozilla\NativeMessagingHosts\", "about:debugging#/runtime/this-firefox"),
+    ];
+
+    public const string Syntax = "edge, chrome, brave or firefox";
+
+    public static SetupTarget Parse(string browser) =>
+        Targets.FirstOrDefault(t => t.Browser.Equals(browser.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? throw CliException.Usage($"vd setup does not support '{browser}'.", $"Use {Syntax}.");
+
+    public bool IsInstalled(SetupTarget target) => env.FindBrowser(target.Executable) is not null;
+
+    public string? BrowserPath(SetupTarget target) => env.FindBrowser(target.Executable);
+
+    public string ExtensionDirectory(ExtensionFlavor flavor) =>
+        Path.Combine(env.DataDirectory, "extension", flavor.ToString().ToLowerInvariant());
+
+    public string HostManifestPath(ExtensionFlavor flavor) =>
+        Path.Combine(env.DataDirectory, "native-host", $"{flavor.ToString().ToLowerInvariant()}.json");
+
+    public string HostExecutable => env.HostExecutable;
+
+    public void Launch(string browser, string argument) => env.Launch(browser, argument);
+
+    public void CopyToClipboard(string text) => env.SetClipboard(text);
+
+    /// <summary>The Mozilla-signed add-on shipped with this vd (release builds only), or null.</summary>
+    public string? SignedAddOn =>
+        Path.Combine(env.ExtensionSourceDirectory, SignedAddOnFile) is var path && File.Exists(path) ? path : null;
+
+    public InstallRoute RouteFor(SetupTarget target) => target.Flavor switch
+    {
+        ExtensionFlavor.Chromium when target.ExternalExtensionKey is not null => InstallRoute.Store,
+        ExtensionFlavor.Chromium => InstallRoute.Unpacked,
+        _ when SignedAddOn is not null => InstallRoute.SignedAddOn,
+        _ => InstallRoute.TemporaryAddOn,
+    };
+
+    /// <summary>True when the browser's registry key points at this vd's host manifest.</summary>
+    public bool IsRegistered(SetupTarget target) =>
+        string.Equals(env.GetRegistryValue(target.RegistryKey), HostManifestPath(target.Flavor), StringComparison.OrdinalIgnoreCase)
+        && File.Exists(HostManifestPath(target.Flavor));
+
+    public void Install(SetupTarget target)
+    {
+        CopyExtension(target.Flavor);
+        WriteHostManifest(target.Flavor);
+        env.SetRegistryValue(target.RegistryKey, HostManifestPath(target.Flavor));
+
+        if (target.ExternalExtensionKey is { } key)
+            env.SetRegistryValue(key, target.StoreUpdateUrl!, "update_url");
+    }
+
+    /// <summary>Removes the registration; shared files go once no browser of that flavor uses them.</summary>
+    public void Remove(SetupTarget target)
+    {
+        env.DeleteRegistryKey(target.RegistryKey);
+        if (target.ExternalExtensionKey is { } key)
+            env.DeleteRegistryKey(key);
+
+        var stillUsed = Targets.Any(t => t.Flavor == target.Flavor && t != target && env.GetRegistryValue(t.RegistryKey) is not null);
+        if (stillUsed)
+            return;
+
+        if (File.Exists(HostManifestPath(target.Flavor)))
+            File.Delete(HostManifestPath(target.Flavor));
+        if (Directory.Exists(ExtensionDirectory(target.Flavor)))
+            Directory.Delete(ExtensionDirectory(target.Flavor), recursive: true);
+    }
+
+    private void CopyExtension(ExtensionFlavor flavor)
+    {
+        var source = env.ExtensionSourceDirectory;
+        var manifest = Path.Combine(source, $"manifest.{flavor.ToString().ToLowerInvariant()}.json");
+        var script = Path.Combine(source, "background.js");
+        if (!File.Exists(manifest) || !File.Exists(script))
+        {
+            throw CliException.NotFound(
+                $"The extension files are missing from {source}.",
+                "Reinstall vd: dotnet tool update -g VirtualDesktopCli");
+        }
+
+        var target = ExtensionDirectory(flavor);
+        Directory.CreateDirectory(target);
+        File.Copy(manifest, Path.Combine(target, "manifest.json"), overwrite: true);
+        File.Copy(script, Path.Combine(target, "background.js"), overwrite: true);
+    }
+
+    private void WriteHostManifest(ExtensionFlavor flavor)
+    {
+        object manifest = flavor == ExtensionFlavor.Chromium
+            ? new
+            {
+                name = HostName,
+                description = "vd tabs bridge",
+                path = env.HostExecutable,
+                type = "stdio",
+                allowed_origins = new[] { ChromiumExtensionId, EdgeStoreId, ChromeStoreId }
+                    .OfType<string>().Distinct().Select(id => $"chrome-extension://{id}/").ToArray(),
+            }
+            : new
+            {
+                name = HostName,
+                description = "vd tabs bridge",
+                path = env.HostExecutable,
+                type = "stdio",
+                allowed_extensions = new[] { FirefoxExtensionId },
+            };
+
+        var path = HostManifestPath(flavor);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+    }
+}

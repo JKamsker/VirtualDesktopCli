@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "name": "vd tabs bridge",
+  "description": "Lets the vd command-line tool list, move, focus and close this browser's tabs. Talks only to vd on this computer.",
+  "version": "0.2.0",
+  "permissions": ["tabs", "tabGroups", "nativeMessaging", "alarms"],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "homepage_url": "https://github.com/JKamsker/VirtualDesktopCli",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "vd-tabs@jkamsker.github.io",
+      "strict_min_version": "115.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}

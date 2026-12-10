@@ -1,0 +1,153 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Vd.Cli.Tabs.Setup;
+
+namespace Vd.Cli.Tests;
+
+public sealed class SetupTests : IDisposable
+{
+    private const string EdgeHostKey = @"Software\Microsoft\Edge\NativeMessagingHosts\com.jkamsker.vd";
+
+    private readonly CliHarness _cli = new();
+
+    public void Dispose() => _cli.Setup.Dispose();
+
+    [Fact]
+    public void Setup_registers_every_installed_browser()
+    {
+        var result = _cli.Run("setup", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        var browsers = result.Json().GetProperty("data").GetProperty("browsers").EnumerateArray().ToList();
+        Assert.Equal(["edge", "firefox"], browsers.Select(b => b.GetProperty("browser").GetString()));
+        Assert.All(browsers, b => Assert.True(b.GetProperty("registered").GetBoolean()));
+        Assert.Equal("Unpacked", browsers[0].GetProperty("route").GetString());
+        Assert.Contains("Load unpacked", browsers[0].GetProperty("nextStep").GetString());
+
+        using var manifest = JsonDocument.Parse(File.ReadAllText(_cli.Setup.Registry[EdgeHostKey]));
+        Assert.Equal(@"C:\tools\vd.exe", manifest.RootElement.GetProperty("path").GetString());
+        Assert.Equal($"chrome-extension://{BrowserSetup.ChromiumExtensionId}/", manifest.RootElement.GetProperty("allowed_origins")[0].GetString());
+
+        var extension = Path.Combine(_cli.Setup.DataDirectory, "extension", "chromium");
+        Assert.True(File.Exists(Path.Combine(extension, "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(extension, "background.js")));
+    }
+
+    [Fact]
+    public void Interactive_setup_puts_the_extension_folder_in_the_clipboard()
+    {
+        var result = _cli.Run("setup", "edge", "--no-wait");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Path.Combine(_cli.Setup.DataDirectory, "extension", "chromium"), _cli.Setup.Clipboard);
+        Assert.Contains("paste the folder path", result.Stdout);
+
+        // Chromium opens an empty window for edge:// URLs passed on the command line, so vd does not try.
+        Assert.Empty(_cli.Setup.Launches);
+    }
+
+    [Fact]
+    public void Scripts_never_get_browsers_opened_or_the_clipboard_touched()
+    {
+        Assert.Equal(0, _cli.Run("setup", "--json").ExitCode);
+        Assert.Equal(0, _cli.Run("setup", "--quiet").ExitCode);
+        Assert.Equal(0, _cli.Run("setup", "--no-open").ExitCode);
+
+        Assert.Empty(_cli.Setup.Launches);
+        Assert.Null(_cli.Setup.Clipboard);
+    }
+
+    [Fact]
+    public void Firefox_with_a_signed_add_on_gets_its_install_prompt()
+    {
+        var source = Path.Combine(_cli.Setup.DataDirectory, "source");
+        Directory.CreateDirectory(source);
+        foreach (var file in Directory.GetFiles(_cli.Setup.ExtensionSourceDirectory))
+            File.Copy(file, Path.Combine(source, Path.GetFileName(file)));
+        File.WriteAllText(Path.Combine(source, BrowserSetup.SignedAddOnFile), "signed");
+        _cli.Setup.ExtensionSourceDirectory = source;
+
+        var result = _cli.Run("setup", "firefox", "--no-wait", "--json");
+        Assert.Equal("SignedAddOn", result.Json().GetProperty("data").GetProperty("browsers")[0].GetProperty("route").GetString());
+
+        _cli.Run("setup", "firefox", "--no-wait");
+        Assert.Equal([$@"C:\Firefox\firefox.exe {Path.Combine(source, BrowserSetup.SignedAddOnFile)}"], _cli.Setup.Launches);
+    }
+
+    [Fact]
+    public void Firefox_without_a_signed_add_on_falls_back_to_a_temporary_add_on()
+    {
+        var result = _cli.Run("setup", "firefox", "--no-wait");
+
+        Assert.Equal([@"C:\Firefox\firefox.exe about:debugging#/runtime/this-firefox"], _cli.Setup.Launches);
+        Assert.EndsWith(@"firefox\manifest.json", _cli.Setup.Clipboard);
+        Assert.Contains("forgets it on restart", result.Stdout);
+    }
+
+    [Fact]
+    public void Connected_browsers_are_left_alone()
+    {
+        _cli.Bridge.AddBrowser("edge");
+
+        var result = _cli.Run("setup", "edge", "--no-wait");
+
+        Assert.Empty(_cli.Setup.Launches);
+        Assert.Contains("All set", result.Stdout);
+    }
+
+    [Fact]
+    public void Setup_dry_run_writes_and_opens_nothing()
+    {
+        var result = _cli.Run("setup", "edge", "--dry-run");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("dry run", result.Stdout);
+        Assert.Empty(_cli.Setup.Registry);
+        Assert.Empty(_cli.Setup.Launches);
+        Assert.False(Directory.Exists(_cli.Setup.DataDirectory));
+    }
+
+    [Fact]
+    public void Remove_unregisters_and_deletes_files_no_other_browser_needs()
+    {
+        _cli.Run("setup", "edge", "firefox", "--no-open");
+
+        Assert.Equal(0, _cli.Run("setup", "edge", "--remove").ExitCode);
+
+        Assert.DoesNotContain(EdgeHostKey, _cli.Setup.Registry.Keys);
+        Assert.False(Directory.Exists(Path.Combine(_cli.Setup.DataDirectory, "extension", "chromium")));
+        Assert.True(Directory.Exists(Path.Combine(_cli.Setup.DataDirectory, "extension", "firefox")));
+    }
+
+    [Fact]
+    public void Unsupported_browser_is_a_usage_error()
+    {
+        Assert.Equal(2, _cli.Run("setup", "netscape").ExitCode);
+    }
+
+    [Fact]
+    public void Chromium_extension_id_matches_the_key_in_the_manifest()
+    {
+        var manifest = ReadManifest("chromium");
+        var key = Convert.FromBase64String(manifest.GetProperty("key").GetString()!);
+
+        // Chromium: first 128 bits of SHA-256 over the public key, hex digits mapped 0-f -> a-p.
+        var hash = SHA256.HashData(key);
+        var id = string.Concat(hash.Take(16).SelectMany(b => new[] { (char)('a' + (b >> 4)), (char)('a' + (b & 0xF)) }));
+
+        Assert.Equal(BrowserSetup.ChromiumExtensionId, id);
+    }
+
+    [Fact]
+    public void Firefox_add_on_id_and_versions_match()
+    {
+        var firefox = ReadManifest("firefox");
+        var chromium = ReadManifest("chromium");
+
+        Assert.Equal(BrowserSetup.FirefoxExtensionId, firefox.GetProperty("browser_specific_settings").GetProperty("gecko").GetProperty("id").GetString());
+        Assert.Equal(chromium.GetProperty("version").GetString(), firefox.GetProperty("version").GetString());
+    }
+
+    private static JsonElement ReadManifest(string flavor) =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "extension", $"manifest.{flavor}.json"))).RootElement;
+}

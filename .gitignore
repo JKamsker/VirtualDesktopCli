@@ -4,3 +4,8 @@ obj/
 *.user
 artifacts/
 TestResults/
+
+# Release outputs
+extension/*.xpi
+extension-dist/
+publish/

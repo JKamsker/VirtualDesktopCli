@@ -5,6 +5,9 @@ using Spectre.Console.Cli;
 using Spectre.Console.Testing;
 using Vd.Cli.Common;
 using Vd.Cli.Shell;
+using Vd.Cli.Tabs.Bridge;
+using Vd.Cli.Tabs.Setup;
+using Vd.Cli.Tabs.Terminal;
 
 namespace Vd.Cli.Tests;
 
@@ -16,7 +19,18 @@ internal sealed record CliResult(int ExitCode, string Stdout, string Stderr)
 /// <summary>Runs the real command tree against <see cref="FakeShell"/> with captured stdout/stderr.</summary>
 internal sealed class CliHarness
 {
+    public CliHarness()
+    {
+        Bridge = new FakeTabBridge(Shell);
+    }
+
     public FakeShell Shell { get; } = new();
+
+    public FakeTabBridge Bridge { get; }
+
+    public FakeTerminalTabs Terminal { get; } = new();
+
+    public FakeSetupEnvironment Setup { get; } = new();
 
     /// <summary>Simulates stdin/stderr being terminals. False by default, like CI.</summary>
     public bool CanPrompt { get; init; }
@@ -31,6 +45,9 @@ internal sealed class CliHarness
         var services = new ServiceCollection();
         Program.AddServices(services, runtime, new FixedTerminal(CanPrompt));
         services.AddSingleton<IVirtualDesktopShell>(Shell);
+        services.AddSingleton<ITabBridge>(Bridge);
+        services.AddSingleton<ITerminalTabs>(Terminal);
+        services.AddSingleton<ISetupEnvironment>(Setup);
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config =>

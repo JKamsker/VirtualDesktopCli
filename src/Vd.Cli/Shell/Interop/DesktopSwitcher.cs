@@ -30,6 +30,12 @@ internal static class DesktopSwitcher
             NativeMethods.ShowWindow(focusHost, NativeMethods.SW_MINIMIZE);
     }
 
+    /// <summary>
+    /// Foreground changes are normally refused for background processes; attaching to the
+    /// foreground thread's input makes the request count as the user's.
+    /// </summary>
+    public static void BringToForeground(IntPtr hwnd) => StealForeground(hwnd);
+
     private static void StealForeground(IntPtr hwnd)
     {
         var hostThread = NativeMethods.GetWindowThreadProcessId(hwnd, out _);

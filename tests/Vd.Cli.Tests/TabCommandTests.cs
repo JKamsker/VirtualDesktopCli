@@ -1,0 +1,233 @@
+using Vd.Cli.Common;
+
+namespace Vd.Cli.Tests;
+
+public class TabCommandTests
+{
+    /// <summary>
+    /// Edge window 1 (0x5001) on desktop 1: Jira, GitHub PR, Docs.
+    /// Edge window 2 (0x5002) on desktop 2 "Work": Jira board, GitHub issues.
+    /// Terminal 0x6001 on desktop 1 with two tabs.
+    /// </summary>
+    private static (CliHarness Cli, FakeBrowser Edge) Scene()
+    {
+        var cli = new CliHarness();
+        var edge = cli.Bridge.AddBrowser("edge");
+        edge.AddWindow(1, 0x5001, 1,
+            (11, "BILL-316 Receipt - Jira", "https://northwind.atlassian.net/browse/BILL-316"),
+            (12, "PR #89", "https://github.com/x/orion/pull/89"),
+            (13, "Docs", "https://www.learn.microsoft.com/dotnet"));
+        edge.AddWindow(2, 0x5002, 2,
+            (21, "Board - Jira", "https://northwind.atlassian.net/board"),
+            (22, "Issues", "https://github.com/x/orion/issues"));
+
+        cli.Shell.AddWindow(0x6001, "PowerShell", "WindowsTerminal", 1);
+        cli.Terminal.Tabs[0x6001] = [new(0, "PowerShell", true), new(1, "npm run dev", false)];
+        return (cli, edge);
+    }
+
+    [Fact]
+    public void List_defaults_to_a_table_with_browser_and_terminal_tabs()
+    {
+        var (cli, _) = Scene();
+
+        var result = cli.Run("tab", "list");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.DoesNotContain("{", result.Stdout);
+        Assert.Contains("edge:11", result.Stdout);
+        Assert.Contains("northwind.atlassian.net", result.Stdout);
+        Assert.Contains("terminal:0x6001:2", result.Stdout);
+        Assert.Equal(string.Empty, result.Stderr);
+    }
+
+    [Fact]
+    public void List_json_places_tabs_on_desktops()
+    {
+        var (cli, _) = Scene();
+
+        var data = cli.Run("tab", "list", "--json").Json().GetProperty("data");
+
+        Assert.Equal(7, data.GetArrayLength());
+        var board = data.EnumerateArray().Single(t => t.GetProperty("id").GetString() == "edge:21");
+        Assert.Equal(2, board.GetProperty("desktop").GetProperty("number").GetInt32());
+        Assert.Equal("0x5002", board.GetProperty("window").GetString());
+        Assert.Equal("learn.microsoft.com", data.EnumerateArray().Single(t => t.GetProperty("id").GetString() == "edge:13").GetProperty("domain").GetString());
+    }
+
+    [Fact]
+    public void Group_by_domain_counts_tabs_and_desktops()
+    {
+        var (cli, _) = Scene();
+
+        var groups = cli.Run("tab", "list", "--group-by", "domain", "--json").Json().GetProperty("data").EnumerateArray().ToList();
+
+        var jira = groups.Single(g => g.GetProperty("key").GetString() == "northwind.atlassian.net");
+        Assert.Equal(2, jira.GetProperty("count").GetInt32());
+        Assert.Equal([1, 2], jira.GetProperty("desktops").EnumerateArray().Select(d => d.GetInt32()));
+        Assert.Equal(2, groups.Single(g => g.GetProperty("key").GetString() == "(terminal)").GetProperty("count").GetInt32());
+    }
+
+    [Fact]
+    public void Running_browser_without_extension_is_a_warning_not_an_error()
+    {
+        var cli = new CliHarness();
+        cli.Shell.AddWindow(0x7001, "Something - Microsoft Edge", "msedge", 1);
+
+        var result = cli.Run("tab", "list");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("Edge is running", result.Stderr);
+        Assert.Contains("vd setup edge", result.Stderr);
+    }
+
+    [Fact]
+    public void Move_joins_the_browser_window_already_on_the_target_desktop()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "domain:atlassian.net", "Work", "--all", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["move 11 -> 2"], edge.Calls);
+        Assert.Empty(cli.Shell.Calls);
+        var data = result.Json().GetProperty("data");
+        Assert.Equal("existing-window", data.GetProperty("moves")[0].GetProperty("kind").GetString());
+        Assert.Equal("edge:21", data.GetProperty("alreadyThere")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Move_to_a_desktop_without_that_browser_opens_a_new_window_and_moves_it()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "title:PR #89", "Mail");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["move 12 -> new"], edge.Calls);
+        Assert.Equal(["move-window 0x9000 3"], cli.Shell.Calls);
+        Assert.Contains("into a new window 0x9000", result.Stdout);
+    }
+
+    [Fact]
+    public void Move_of_every_tab_in_a_window_moves_the_window_itself()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "window:0x5002", "Mail", "--all");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(edge.Calls);
+        Assert.Equal(["move-window 0x5002 3"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void New_window_flag_skips_the_existing_window_on_the_target_desktop()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "edge:11", "Work", "--new-window");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["move 11 -> new"], edge.Calls);
+        Assert.Equal(["move-window 0x9000 2"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Move_dry_run_reports_the_plan_without_touching_anything()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "domain:github.com", "Mail", "--all", "--dry-run", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        var data = result.Json().GetProperty("data");
+        Assert.True(data.GetProperty("dryRun").GetBoolean());
+        Assert.Equal("new-window", data.GetProperty("moves")[0].GetProperty("kind").GetString());
+        Assert.Equal(2, data.GetProperty("moves")[0].GetProperty("tabs").GetArrayLength());
+        Assert.Empty(edge.Calls);
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Move_requires_all_when_the_selector_matches_several_tabs()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "move", "domain:github.com", "Mail");
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        Assert.Contains("--all", result.Stderr);
+        Assert.Empty(edge.Calls);
+    }
+
+    [Fact]
+    public void Single_terminal_tab_cannot_move_but_a_whole_terminal_window_can()
+    {
+        var (cli, _) = Scene();
+
+        var single = cli.Run("tab", "move", "terminal:0x6001:2", "Work");
+        Assert.Equal(ExitCodes.Conflict, single.ExitCode);
+        Assert.Contains("cannot detach", single.Stderr);
+        Assert.Empty(cli.Shell.Calls);
+
+        var whole = cli.Run("tab", "move", "window:0x6001", "Work", "--all");
+        Assert.Equal(0, whole.ExitCode);
+        Assert.Equal(["move-window 0x6001 2"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Close_refuses_without_yes_when_it_cannot_prompt()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "close", "edge:11");
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        Assert.Contains("--yes", result.Stderr);
+        Assert.Empty(edge.Calls);
+    }
+
+    [Fact]
+    public void Close_with_yes_closes_browser_tabs_and_skips_terminal_tabs()
+    {
+        var (cli, edge) = Scene();
+
+        Assert.Equal(0, cli.Run("tab", "close", "edge:11", "--yes").ExitCode);
+        Assert.Equal(["close 11"], edge.Calls);
+
+        var terminal = cli.Run("tab", "close", "terminal:0x6001:1", "--yes");
+        Assert.Equal(ExitCodes.Conflict, terminal.ExitCode);
+        Assert.Contains("does not close Windows Terminal tabs", terminal.Stderr);
+    }
+
+    [Fact]
+    public void Focus_switches_to_the_tab_desktop_then_activates_it()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "focus", "edge:21");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["switch 2", "focus-window 0x5002"], cli.Shell.Calls);
+        Assert.Equal(["focus 21"], edge.Calls);
+    }
+
+    [Fact]
+    public void Focus_selects_terminal_tabs_through_ui_automation()
+    {
+        var (cli, _) = Scene();
+
+        Assert.Equal(0, cli.Run("tab", "focus", "terminal:0x6001:2").ExitCode);
+        Assert.Equal(["select 0x6001 1"], cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Unknown_app_and_grouping_are_usage_errors()
+    {
+        var cli = new CliHarness();
+
+        Assert.Equal(ExitCodes.Usage, cli.Run("tab", "list", "--app", "netscape").ExitCode);
+        Assert.Equal(ExitCodes.Usage, cli.Run("tab", "list", "--group-by", "colour").ExitCode);
+    }
+}

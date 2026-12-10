@@ -8,6 +8,8 @@ vd window move active 2 --follow         # send this window to desktop 2 and go 
 vd desktop create --name Work --switch
 vd desktop rename current Mail
 vd window list proc:code --json          # machine-readable
+vd tab list --group-by domain            # what are all those tabs?
+vd tab move domain:atlassian.net Orion --all   # Jira tabs → the "Orion" desktop
 ```
 
 **Requires Windows 11 24H2 (build 26100) or newer.** The shell API is undocumented, and its vtable layout changes between releases. Run `vd doctor` to check your machine.
@@ -16,7 +18,10 @@ vd window list proc:code --json          # machine-readable
 
 ```powershell
 dotnet tool install -g VirtualDesktopCli     # puts `vd` on PATH
+vd setup                                     # optional: connect browsers for the tab commands
 ```
+
+No .NET? Every [release](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) also has a standalone `vd-<version>-win-x64.zip` (and `win-arm64`). Unzip it anywhere and run `vd.exe`.
 
 ## Build from source
 
@@ -36,7 +41,17 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The same workflow then packs with the tag's version, pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) (no stored API key), and creates a GitHub release with the `.nupkg` attached. This relies on a nuget.org Trusted Publishing policy for this repo, workflow `build.yml` and environment `production`, plus a `NUGET_USER` secret holding the nuget.org username. Renaming the workflow file or the environment breaks publishing.
+The same workflow then:
+1. Stamps the version into the extension manifests.
+2. Signs the Firefox add-on, if `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. These are free API keys from addons.mozilla.org; the add-on is signed as unlisted, with no public listing.
+3. Packs, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
+4. Creates a GitHub release with:
+   - the `.nupkg`
+   - standalone `win-x64` and `win-arm64` zips
+   - `vd-tabs-chromium.zip` and `vd-tabs-firefox.zip`
+   - the signed `vd-tabs-firefox.xpi`
+
+The signed `.xpi` is also bundled inside the tool, so `vd setup` can hand it straight to Firefox. This relies on a nuget.org Trusted Publishing policy for this repo, workflow `build.yml` and environment `production`, plus a `NUGET_USER` secret holding the nuget.org username. Renaming the workflow file or the environment breaks publishing.
 
 ## Command tree
 
@@ -59,7 +74,14 @@ vd
 │   ├── show <WINDOW>
 │   ├── pin <WINDOW>                 [--app] [--all]
 │   └── unpin <WINDOW>               [--app] [--all]
-└── doctor                   Check whether vd works with this Windows build
+├── tab (t)                  List browser and Windows Terminal tabs, and move them across desktops
+│   ├── list (ls) [TAB]              default for `vd tab`  [--app A] [--desktop D] [--group-by KEY]
+│   ├── move (mv) <TAB> <DESKTOP>    [--all] [--new-window] [--follow]
+│   ├── show <TAB>
+│   ├── focus (go) <TAB>             switch to its desktop and bring it up
+│   └── close <TAB>                  DESTRUCTIVE  [--all] [--yes]   (browser tabs only)
+├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
+└── doctor                   Check whether vd works with this Windows build (and which browsers are connected)
 ```
 
 ### Selectors
@@ -68,12 +90,51 @@ vd
 |---|---|
 | `DESKTOP` | 1-based number · GUID · `current` `next` `prev` `first` `last` · exact name · unique part of a name |
 | `WINDOW` | `active` (foreground window) · handle `0x1A2B` or decimal · `pid:1234` · `proc:chrome` · `title:Inbox` · any other text = title contains |
+| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
 
-If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. If a `WINDOW` selector matches several windows, `move`, `pin` and `unpin` refuse unless you pass `--all`.
+If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. If a `WINDOW` or `TAB` selector matches several items, the commands that change something refuse unless you pass `--all`.
 
 The keywords win over names. A desktop literally named `next` has to be addressed by its number.
 
 `window list` shows only the windows that Alt+Tab shows. Browser-tab proxy entries (`Windows.Internal.Shell.TabProxyWindow`) are left out, because they can't be moved on their own.
+
+## Tabs
+
+Windows can only move whole windows between desktops. To move a tab, `vd` asks the browser to put it in a window first, then moves that window.
+
+| App | How vd sees tabs | list | move | focus | close |
+|---|---|---|---|---|---|
+| Edge, Chrome, Brave | the *vd tabs bridge* extension | ✓ | ✓ | ✓ | ✓ |
+| Firefox | the same extension, signed for Firefox | ✓ | ✓ | ✓ | ✓ |
+| Windows Terminal | UI Automation (no setup) | ✓ | whole window only | ✓ | – |
+
+`vd tab move` picks the least disruptive way:
+1. If the target desktop already has a window of that browser, the tabs are added to it. `--new-window` turns this off.
+2. If you selected every tab of a window, the window itself moves.
+3. Otherwise the tabs go into a new window, which `vd` moves to the target desktop.
+
+Tab groups are recreated in the target window. Private and normal tabs never share a window. Windows Terminal has no way to detach a single tab from outside, so `vd` tells you to drag the tab out instead of guessing.
+
+**Setup** (once per browser):
+
+```powershell
+vd setup                # every installed browser; or: vd setup edge firefox
+```
+
+`vd setup` copies the extension to `%LOCALAPPDATA%\vd\extension` and registers `vd` as its native-messaging host under `HKCU`. Browsers never let a program install an extension silently, so `vd setup` asks each browser in the friendliest way it allows, then waits until the extension connects:
+
+| Browser | What `vd setup` does | What you do |
+|---|---|---|
+| Edge, Chrome (store listing) | Registers the store extension, so the browser offers it, and opens the store page | Click *Get* / accept |
+| Edge, Chrome, Brave (no listing yet) | Copies the extension folder path to the clipboard. Browsers refuse to open `edge://extensions` for other programs | Open `edge://extensions`, turn on *Developer mode*, click *Load unpacked*, paste |
+| Firefox (signed release) | Opens the bundled `vd-tabs-firefox.xpi` in Firefox | Click *Add* |
+| Firefox (unsigned dev build) | Opens `about:debugging` with the manifest path in the clipboard | *Load Temporary Add-on*, paste. Lasts until Firefox restarts |
+
+`--no-open` only prints the steps. `--no-wait` doesn't wait. In scripts (`--json`, `--quiet`, or no terminal) `vd setup` never opens anything. Run it again after moving or reinstalling `vd`. `vd setup --remove` undoes it, and `vd doctor` shows which browsers are connected.
+
+The store route turns on once the extension is listed: set `BrowserSetup.EdgeStoreId` / `ChromeStoreId` to the store-assigned ids. The native host then accepts those ids alongside the unpacked one.
+
+**Privacy:** the extension can read every tab's title and URL. It talks only to the `vd.exe` the browser starts on this machine. That process talks only to `vd` commands run by the same Windows user, over a named pipe restricted to that user. Nothing is sent anywhere else.
 
 ## Flags, environment and precedence
 
@@ -87,7 +148,7 @@ All flags come **after** the command (`vd desktop list --json`, not `vd --json d
 | `--verbose` | all | Diagnostic detail on stderr |
 | `--no-color` | all | Plain output. `NO_COLOR` is honored too |
 | `--dry-run` | mutating | Print the plan and exit. Changes nothing, never prompts |
-| `-y`, `--yes` | `desktop remove` | Confirm without prompting |
+| `-y`, `--yes` | `desktop remove`, `tab close` | Confirm without prompting |
 | `-h`, `--help` / `-v`, `--version` | all / root | Print to stdout, exit 0 |
 
 **Output-mode precedence:** `--json` / `--output` → `VD_OUTPUT` env var (`human`/`json`) → `human`.
@@ -116,7 +177,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 ## Prompts and non-interactive use
 
 - `vd` never reads stdin.
-- Only `desktop remove` asks for confirmation, and only when all of these hold: human mode, no `--quiet`, and stdin and stderr are both terminals. The prompt goes to stderr.
+- Only `desktop remove` and `tab close` ask for confirmation, and only when all of these hold: human mode, no `--quiet`, and stdin and stderr are both terminals. The prompt goes to stderr.
 - Otherwise it refuses with exit 2 and the hint *"Re-run with --dry-run to preview, or --yes to confirm."*
 - Answering *no* is an explicit cancellation (exit 10).
 - `--dry-run` wins over `--yes`.
@@ -126,7 +187,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 | Code | Meaning | `error.kind` |
 |---|---|---|
 | 0 | Success | |
-| 1 | Shell call failed or unexpected error (a diagnostic log is written) | `shell_error`, `internal` |
+| 1 | Shell call failed or unexpected error (a diagnostic log is written), or the browser extension failed or did not answer | `shell_error`, `internal`, `browser_error` |
 | 2 | Usage error, ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
 | 5 | Desktop, window or file not found | `not_found` |
 | 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported | `conflict`, `unsupported` |
@@ -144,10 +205,16 @@ src/Vd.Cli/
   Common/               global flags, output runtime + JSON envelope, confirmation, errors, DI bridge
   Desktops/             one file per desktop command + selector + formatting
   Windows/              one file per window command + selector + formatting
+  Tabs/                 one file per tab command + selector, catalog, move planner, window matcher
+    Bridge/             native-messaging host (vd.exe started by the browser) and named-pipe client
+    Terminal/           Windows Terminal tabs via UI Automation
+    Setup/              extension install + native-host registration
   Doctor/
   Shell/                IVirtualDesktopShell abstraction + COM implementation
-    Interop/            ported COM interfaces, HSTRING marshalling, P/Invoke
-tests/Vd.Cli.Tests/     runs the real command tree against an in-memory FakeShell
+    Interop/            ported COM interfaces, HSTRING marshalling, P/Invoke, UI Automation
+extension/              the browser extension (one background.js, a manifest per browser family)
+  test/                 node --test against a fake tabs API
+tests/Vd.Cli.Tests/     runs the real command tree against in-memory fakes (shell, browsers, Terminal)
 ```
 
 ## Porting notes (vs. MScholtes/VirtualDesktop)

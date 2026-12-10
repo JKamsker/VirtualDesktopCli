@@ -24,7 +24,15 @@ public interface IVirtualDesktopShell
     void MoveWindow(nint handle, Guid desktopId);
     void SetWindowPinned(nint handle, bool pinned);
     void SetAppPinned(nint handle, bool pinned);
+
+    /// <summary>Window bounds in physical pixels plus its DPI, or null if the window is gone.</summary>
+    WindowFrame? GetWindowFrame(nint handle);
+
+    /// <summary>Restores the window if minimized and brings it to the foreground.</summary>
+    void FocusWindow(nint handle);
 }
+
+public sealed record WindowFrame(int Left, int Top, int Width, int Height, int Dpi);
 
 public sealed record DesktopInfo(
     int Number,

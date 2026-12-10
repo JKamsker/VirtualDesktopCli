@@ -94,6 +94,21 @@ internal sealed class FakeShell : IVirtualDesktopShell
     public void SetAppPinned(nint handle, bool pinned) =>
         throw CliException.Conflict("App pinning is not simulated.");
 
+    public WindowFrame? GetWindowFrame(nint handle) =>
+        _windows.FirstOrDefault(w => w.Handle == handle) is { } w ? w.Frame : null;
+
+    public void FocusWindow(nint handle) => Calls.Add($"focus-window 0x{(long)handle:X}");
+
+    public int CurrentNumber => Number(_current);
+
+    public void AddWindow(nint handle, string title, string process, int desktop, WindowFrame? frame = null) =>
+        _windows.Add(new FakeWindow(handle, title, 40, process, _desktops[desktop - 1].Id) { Frame = frame ?? new WindowFrame(0, 0, 800, 600, 96) });
+
+    public void RemoveWindow(nint handle) => _windows.RemoveAll(w => w.Handle == handle);
+
+    public void RetitleWindow(nint handle, string title) =>
+        _windows[_windows.FindIndex(w => w.Handle == handle)] = _windows.Single(w => w.Handle == handle) with { Title = title };
+
     private int Number(Guid id) => _desktops.FindIndex(d => d.Id == id) + 1;
 
     private WindowInfo ToInfo(FakeWindow w)
@@ -107,5 +122,6 @@ internal sealed class FakeShell : IVirtualDesktopShell
     {
         public Guid? Desktop { get; set; } = DesktopId;
         public bool Pinned { get; set; } = Pinned;
+        public WindowFrame? Frame { get; init; } = new(0, 0, 800, 600, 96);
     }
 }

@@ -3,7 +3,12 @@ using Spectre.Console.Cli;
 using Vd.Cli.Common;
 using Vd.Cli.Desktops;
 using Vd.Cli.Doctor;
+using Vd.Cli.Setup;
 using Vd.Cli.Shell;
+using Vd.Cli.Tabs;
+using Vd.Cli.Tabs.Bridge;
+using Vd.Cli.Tabs.Setup;
+using Vd.Cli.Tabs.Terminal;
 using Vd.Cli.Windows;
 
 namespace Vd.Cli;
@@ -14,6 +19,10 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // Started by a browser for the tabs extension: stdout carries native messages, nothing else.
+        if (NativeHost.IsInvocation(args))
+            return NativeHost.Run();
+
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         var runtime = new CliRuntime(new SystemConsoleFactory());
         runtime.Preconfigure(args);
@@ -21,6 +30,9 @@ public static class Program
         var services = new ServiceCollection();
         AddServices(services, runtime, new SystemTerminal());
         services.AddSingleton<IVirtualDesktopShell, ComVirtualDesktopShell>();
+        services.AddSingleton<ITabBridge, PipeTabBridge>();
+        services.AddSingleton<ITerminalTabs, UiaTerminalTabs>();
+        services.AddSingleton<ISetupEnvironment, SystemSetupEnvironment>();
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config => Configure(config, runtime));
@@ -34,6 +46,8 @@ public static class Program
         services.AddSingleton<ConfirmationGuard>();
         services.AddSingleton(new DiagnosticLog());
         services.AddSingleton<WindowPinning>();
+        services.AddSingleton<TabCatalog>();
+        services.AddSingleton<BrowserSetup>();
     }
 
     public static void Configure(IConfigurator config, CliRuntime runtime)
@@ -125,6 +139,44 @@ public static class Program
                 .WithDescription("Stop showing a window or app on every desktop")
                 .WithExample("window", "unpin", "active");
         }).WithAlias("w");
+
+        config.AddBranch("tab", tab =>
+        {
+            tab.SetDescription("List browser and Windows Terminal tabs, and move them across desktops");
+            tab.SetDefaultCommand<TabListCommand>();
+
+            tab.AddCommand<TabListCommand>("list").WithAlias("ls").WithData("tab list")
+                .WithDescription("List tabs with their desktop, or summarize them with --group-by")
+                .WithExample("tab", "list")
+                .WithExample("tab", "list", "--group-by", "domain")
+                .WithExample("tab", "list", "domain:github.com", "--desktop", "current")
+                .WithExample("tab", "list", "--app", "terminal", "--json");
+
+            tab.AddCommand<TabMoveCommand>("move").WithAlias("mv").WithData("tab move")
+                .WithDescription("Move tabs to another desktop (into a browser window there, or a new one)")
+                .WithExample("tab", "move", "domain:atlassian.net", "Orion", "--all", "--dry-run")
+                .WithExample("tab", "move", "active", "next", "--follow")
+                .WithExample("tab", "move", "edge:1234", "3", "--new-window");
+
+            tab.AddCommand<TabShowCommand>("show").WithData("tab show")
+                .WithDescription("Show one tab's URL, window and desktop")
+                .WithExample("tab", "show", "active");
+
+            tab.AddCommand<TabFocusCommand>("focus").WithAlias("go").WithData("tab focus")
+                .WithDescription("Switch to the tab's desktop and bring the tab to the front")
+                .WithExample("tab", "focus", "title:Inbox");
+
+            tab.AddCommand<TabCloseCommand>("close").WithData("tab close")
+                .WithDescription("[red]Destructive:[/] close browser tabs. Asks first")
+                .WithExample("tab", "close", "domain:youtube.com", "--all", "--dry-run")
+                .WithExample("tab", "close", "edge:1234", "--yes");
+        }).WithAlias("t");
+
+        config.AddCommand<SetupCommand>("setup").WithData("setup")
+            .WithDescription("Connect browsers for the tab commands: register vd and walk through adding its extension")
+            .WithExample("setup")
+            .WithExample("setup", "edge", "--dry-run")
+            .WithExample("setup", "firefox", "--remove");
 
         config.AddCommand<DoctorCommand>("doctor").WithData("doctor")
             .WithDescription("Check whether vd works with this Windows build")

@@ -1,0 +1,132 @@
+using System.Globalization;
+using Vd.Cli.Common;
+using Vd.Cli.Shell;
+using Vd.Cli.Tabs.Bridge;
+using Vd.Cli.Tabs.Terminal;
+
+namespace Vd.Cli.Tabs;
+
+/// <summary>Collects tabs from connected browsers and Windows Terminal and places them on desktops.</summary>
+public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, ITerminalTabs terminal, CliRuntime runtime)
+{
+    /// <param name="app">Only this app's tabs (a <see cref="TabApps"/> key), or all when null.</param>
+    public TabSnapshot Load(string? app = null)
+    {
+        var windows = shell.GetWindows();
+        List<BrowserSession> sessions = app == TabApps.Terminal ? [] : LoadBrowsers(windows, app);
+        var tabs = sessions.SelectMany(ToTabs).ToList();
+
+        if (app is null or TabApps.Terminal)
+            tabs.AddRange(LoadTerminal(windows));
+
+        WarnAboutUnconnectedBrowsers(windows, sessions, app);
+        return new TabSnapshot(tabs, sessions, windows);
+    }
+
+    private List<BrowserSession> LoadBrowsers(IReadOnlyList<WindowInfo> windows, string? app)
+    {
+        var sessions = new List<BrowserSession>();
+        var taken = new HashSet<nint>();
+
+        foreach (var connection in bridge.Connect())
+        {
+            if (app is not null && connection.Info.Browser != app)
+                continue;
+
+            BrowserTabs list;
+            try
+            {
+                list = connection.List();
+            }
+            catch (CliException ex)
+            {
+                runtime.Warn($"Skipped {TabApps.DisplayName(connection.Info.Browser)}: {ex.Message}");
+                continue;
+            }
+
+            var processName = TabApps.ProcessName(connection.Info.Browser);
+            var candidates = windows
+                .Where(w => w.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase) && !taken.Contains(w.Handle))
+                .Select(w => new BrowserWindowMatcher.Candidate(w.Handle, w.Title, shell.GetWindowFrame(w.Handle)))
+                .ToList();
+
+            var byHandle = windows.ToDictionary(w => w.Handle);
+            var matched = BrowserWindowMatcher.Match(list.Windows, candidates)
+                .ToDictionary(m => m.Key, m => byHandle[m.Value]);
+            taken.UnionWith(matched.Values.Select(w => w.Handle));
+
+            runtime.Trace($"tab bridge: {connection.Info.Browser}: {list.Windows.Count} windows, {matched.Count} matched to handles");
+            sessions.Add(new BrowserSession(connection, list, matched));
+        }
+
+        return sessions;
+    }
+
+    private static IEnumerable<TabInfo> ToTabs(BrowserSession session)
+    {
+        var browser = session.Connection.Info.Browser;
+        var groups = session.Tabs.Groups.ToDictionary(g => g.Id);
+
+        foreach (var window in session.Tabs.Windows)
+        {
+            var handle = session.Windows.GetValueOrDefault(window.Id);
+            foreach (var tab in window.Tabs.OrderBy(t => t.Index))
+            {
+                string? group = tab.GroupId < 0 ? null
+                    : groups.TryGetValue(tab.GroupId, out var g) && !string.IsNullOrEmpty(g.Title) ? g.Title
+                    : "(unnamed group)";
+
+                yield return new TabInfo(
+                    $"{browser}:{tab.Id.ToString(CultureInfo.InvariantCulture)}",
+                    browser,
+                    tab.Index,
+                    tab.Title,
+                    tab.Url,
+                    tab.Active,
+                    tab.Pinned,
+                    group,
+                    handle,
+                    session.Connection,
+                    tab.Id,
+                    window.Id,
+                    window.Incognito);
+            }
+        }
+    }
+
+    private IEnumerable<TabInfo> LoadTerminal(IReadOnlyList<WindowInfo> windows)
+    {
+        foreach (var window in windows.Where(w => w.ProcessName.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)))
+        {
+            var tabs = terminal.GetTabs(window.Handle);
+            if (tabs.Count == 0)
+            {
+                // Tab row hidden: the window is its own single tab.
+                yield return new TabInfo(TerminalId(window, 0), TabApps.Terminal, 0, window.Title, null, true, false, null, window);
+                continue;
+            }
+
+            foreach (var tab in tabs)
+                yield return new TabInfo(TerminalId(window, tab.Index), TabApps.Terminal, tab.Index, tab.Title, null, tab.Selected, false, null, window);
+        }
+    }
+
+    /// <summary>terminal:0x1A2B:2 = second tab of that window (1-based, as the tab row shows them).</summary>
+    public static string TerminalId(WindowInfo window, int index) => $"{TabApps.Terminal}:{window.HandleHex}:{index + 1}";
+
+    private void WarnAboutUnconnectedBrowsers(IReadOnlyList<WindowInfo> windows, IReadOnlyList<BrowserSession> sessions, string? app)
+    {
+        var connected = sessions.Select(s => s.Connection.Info.Browser).ToHashSet();
+        var running = windows
+            .Select(w => TabApps.ByProcess(w.ProcessName))
+            .OfType<TabApps.App>()
+            .Where(a => a.Key != TabApps.Terminal && (app is null || a.Key == app))
+            .DistinctBy(a => a.Key);
+
+        foreach (var browser in running.Where(a => !connected.Contains(a.Key)))
+        {
+            runtime.Warn($"{browser.DisplayName} is running, but its vd extension is not connected, so its tabs are missing. "
+                + $"Run 'vd setup {browser.Key}'.");
+        }
+    }
+}

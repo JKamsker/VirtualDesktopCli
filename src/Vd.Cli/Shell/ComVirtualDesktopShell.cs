@@ -122,6 +122,25 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
             Services.Pinned.UnpinAppID(appId);
     });
 
+    public WindowFrame? GetWindowFrame(nint handle)
+    {
+        if (handle == 0 || !NativeMethods.GetWindowRect(handle, out var rect))
+            return null;
+
+        var dpi = (int)NativeMethods.GetDpiForWindow(handle);
+        return new WindowFrame(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, dpi == 0 ? 96 : dpi);
+    }
+
+    public void FocusWindow(nint handle)
+    {
+        if (handle == 0 || !NativeMethods.IsWindow(handle))
+            return;
+
+        if (NativeMethods.IsIconic(handle))
+            NativeMethods.ShowWindow(handle, NativeMethods.SW_RESTORE);
+        DesktopSwitcher.BringToForeground(handle);
+    }
+
     private IApplicationView RequireView(nint handle) =>
         Services.TryGetView(handle)
         ?? throw CliException.NotFound($"Window 0x{(long)handle:X} is not tracked by the virtual desktop shell.");

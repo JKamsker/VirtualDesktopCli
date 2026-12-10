@@ -44,4 +44,8 @@ public sealed class CliException(string kind, int exitCode, string message, stri
 
     public static CliException Shell(string message, string? hint, Exception inner) =>
         new("shell_error", ExitCodes.Error, message, hint, inner);
+
+    /// <summary>The browser extension or its native host failed or did not answer.</summary>
+    public static CliException Browser(string message, string? hint = null, Exception? inner = null) =>
+        new("browser_error", ExitCodes.Error, message, hint, inner);
 }

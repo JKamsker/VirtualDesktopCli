@@ -1,9 +1,9 @@
 name: Build
 
 # One workflow for CI and releases: every push/PR builds and tests; a v* tag
-# additionally publishes to nuget.org. The file name and the `production`
-# environment are part of the nuget.org Trusted Publishing policy, so renaming
-# either one breaks publishing.
+# additionally publishes to nuget.org and creates a GitHub release. The file name
+# and the `production` environment are part of the nuget.org Trusted Publishing
+# policy, so renaming either one breaks publishing.
 
 on:
   push:
@@ -17,6 +17,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Optional: API keys from addons.mozilla.org > Developer Hub > Manage API Keys.
+      # With them, tag builds sign the Firefox add-on so users can install it permanently.
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
     steps:
       - uses: actions/checkout@v7
 
@@ -30,6 +35,40 @@ jobs:
           $version = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}'.TrimStart('v') } else { '' }
           $arg = if ($version) { "-p:Version=$version" } else { '' }
           "VERSION_ARG=$arg" >> $env:GITHUB_ENV
+          "VERSION_LABEL=$(if ($version) { $version } else { 'dev' })" >> $env:GITHUB_ENV
+
+          # Browsers only accept dotted numbers, so a v1.2.3-beta.1 tag stamps 1.2.3 into the extension.
+          if ($version) {
+            $numeric = $version.Split('-')[0]
+            foreach ($file in 'extension/manifest.chromium.json', 'extension/manifest.firefox.json') {
+              (Get-Content $file -Raw) -replace '"version": "[^"]+"', "`"version`": `"$numeric`"" | Set-Content $file -NoNewline
+            }
+          }
+
+      - name: Extension tests
+        run: node --test extension/test
+
+      - name: Package extension
+        run: |
+          # One folder per browser family: its manifest renamed to manifest.json next to background.js.
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          foreach ($flavor in 'chromium', 'firefox') {
+            $dir = "extension-dist/$flavor"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item extension/background.js $dir
+            Copy-Item "extension/manifest.$flavor.json" "$dir/manifest.json"
+            Compress-Archive -Path "$dir/*" -DestinationPath "artifacts/vd-tabs-$flavor.zip" -Force
+          }
+
+      - name: Sign Firefox add-on
+        if: github.ref_type == 'tag' && env.AMO_JWT_ISSUER != ''
+        run: |
+          npx --yes web-ext@8 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed `
+            --api-key $env:AMO_JWT_ISSUER --api-secret $env:AMO_JWT_SECRET
+          # Inside the extension folder it ships with vd (nupkg and zips); next to them it is a release asset.
+          $xpi = Get-ChildItem signed/*.xpi | Select-Object -First 1
+          Copy-Item $xpi extension/vd-tabs-firefox.xpi
+          Copy-Item $xpi artifacts/vd-tabs-firefox.xpi
 
       - name: Build
         run: dotnet build -c Release ${{ env.VERSION_ARG }}
@@ -40,10 +79,19 @@ jobs:
       - name: Pack
         run: dotnet pack src/Vd.Cli -c Release --no-build ${{ env.VERSION_ARG }} -o artifacts
 
+      - name: Standalone builds
+        run: |
+          # Self-contained single-file vd.exe (no .NET install needed), with the extension folder next to it.
+          foreach ($rid in 'win-x64', 'win-arm64') {
+            dotnet publish src/Vd.Cli -c Release -r $rid --self-contained ${{ env.VERSION_ARG }} `
+              -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o "publish/$rid"
+            Compress-Archive -Path "publish/$rid/*" -DestinationPath "artifacts/vd-$env:VERSION_LABEL-$rid.zip" -Force
+          }
+
       - uses: actions/upload-artifact@v7
         with:
-          name: nupkg
-          path: artifacts/*.nupkg
+          name: packages
+          path: artifacts/*
 
   publish:
     needs: build
@@ -56,7 +104,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: nupkg
+          name: packages
           path: artifacts
 
       - uses: actions/setup-dotnet@v6
@@ -75,4 +123,22 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" artifacts/*.nupkg --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
+        run: |
+          cat > notes.md <<'EOF'
+          ## Install
+
+          - **.NET tool:** `dotnet tool install -g VirtualDesktopCli` (or `dotnet tool update -g VirtualDesktopCli`)
+          - **Standalone:** unzip `vd-<version>-win-x64.zip` (or `-win-arm64`) anywhere; no .NET needed.
+
+          Then run `vd setup` to connect your browsers for the `vd tab` commands.
+
+          ## Browser extension
+
+          - `vd-tabs-chromium.zip` — Edge, Chrome, Brave: unzip, then *Load unpacked* (Developer mode), or let `vd setup` guide you.
+          - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (only present when signing is configured).
+          - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`.
+          EOF
+          # v1.2.3-beta.1 style tags become pre-releases.
+          prerelease=$([[ "${{ github.ref_name }}" == *-* ]] && echo "--prerelease" || true)
+          gh release create "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}" \
+            --title "${{ github.ref_name }}" --notes-file notes.md --generate-notes $prerelease

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "vd tabs bridge",
+  "description": "Lets the vd command-line tool list, move, focus and close this browser's tabs. Talks only to vd on this computer.",
+  "version": "0.2.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA/bWEydLw1qZukr59pjT1NPOImFSs8LZL4CiqTwx03fFJb/k+NQptPu0L/2ta1RcqbZZmJtBJYzj4UOSoRt5E3ktDX6NFKQfL6EkAHinTISOMqadijaD0znKQuYIbDa9OxNPvLbqNq5QvivoP1RFZ7gq6akuFwidnC3SnLTu7F+GLU3Cje6C9vFR7ufxdIrK9TlblMWdho6qE5mXm8BwL/xFob+MVSEe5JZQnB9pQVP+CsN8bOppJbdFlXHnUrykf9turwTpO/gUvMN+vtYsiY7FvniSPUvQabHl07NMIGUB7abXt8ZbJ/ZgJGx0SR0dy6+j8pVJIXaB3T8f9hlDJPQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "tabGroups", "nativeMessaging", "alarms"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "homepage_url": "https://github.com/JKamsker/VirtualDesktopCli"
+}

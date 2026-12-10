@@ -22,6 +22,8 @@ dotnet tool install -g VirtualDesktopCli     # puts `vd` on PATH
 vd setup                                     # optional: connect browsers for the tab commands
 ```
 
+Already installed? `dotnet tool update -g VirtualDesktopCli` brings it up to date (the `vd layout` commands need 0.2.0 or newer), then run `vd setup` again so browsers use the new version too.
+
 No .NET? Every [release](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) also has a standalone `vd-<version>-win-x64.zip` (and `win-arm64`). Unzip it anywhere and run `vd.exe`.
 
 ## Build from source
@@ -44,7 +46,7 @@ git push origin v0.2.0
 
 The same workflow then:
 1. Stamps the version into the extension manifests. Browsers only take dotted numbers, and addons.mozilla.org signs each version once, so a prerelease tag gets a unique number just below its release: `v1.2.3-beta.1` stamps `1.2.2.<run number>` (`v1.2.0-…` stamps `1.1.65535.<run>`).
-2. Signs the Firefox add-on for stable tags, if `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. These are free API keys from addons.mozilla.org; the add-on is signed as unlisted, with no public listing. Prereleases are not signed.
+2. Builds and tests, then signs the Firefox add-on for stable tags, if `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist (only after the tests pass, since each version can be signed once). These are free API keys from addons.mozilla.org; the add-on is signed as unlisted, with no public listing. Prereleases are not signed.
 3. Packs, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
 4. Creates a GitHub release with:
    - the `.nupkg`
@@ -84,8 +86,8 @@ vd
 │   └── close <TAB>                  DESTRUCTIVE  [--all] [--yes]   (browser tabs only)
 ├── layout (l)               Arrange desktops, windows and tabs from a layout file, and roll it back
 │   ├── plan <FILE>                  numbered changes; changes nothing
-│   ├── apply <FILE>                 journaled, asks first  [--dry-run] [--yes]
-│   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [--yes]
+│   ├── apply <FILE>                 journaled, asks first  [--dry-run] [--yes] [--expect PLANID]
+│   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [--yes] [--force]
 │   ├── save <FILE>                  current state as a layout file  [--force]
 │   └── history                      past applies
 ├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
@@ -98,7 +100,7 @@ vd
 |---|---|
 | `DESKTOP` | 1-based number · GUID · `current` `next` `prev` `first` `last` · exact name · unique part of a name |
 | `WINDOW` | `active` (foreground window) · handle `0x1A2B` or decimal · `pid:1234` · `proc:chrome` · `title:Inbox` · any other text = title contains |
-| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`, `terminal:0x1A2B:active` = that window's selected tab), or several ids separated by commas (`edge:1,edge:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
+| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`, `terminal:0x1A2B:active` = that window's selected tab), or several ids separated by commas (`edge:1,edge:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` (URL contains) · `url=https://…` (exactly this URL) · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
 
 If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. The same goes for a tab id that two instances of one browser share (Edge and Edge Beta, or two user-data folders, number their tabs independently): select such a tab by `title:` or `url:`. If a `WINDOW` or `TAB` selector matches several items, the commands that change something refuse unless you pass `--all`.
 
@@ -120,7 +122,7 @@ Windows can only move whole windows between desktops. To move a tab, `vd` asks t
 - **Tabs on other desktops:** Terminal only shows its tabs to other programs while the window is on the current desktop. For Terminal windows elsewhere, `vd tab list` shows the active tab, marked `(+hidden?)` (`"partial": true` in JSON). Its position is unknown, so its id is `terminal:0x1A2B:active`, meaning "whichever tab is selected": `vd tab focus` on it switches to the desktop and brings the window up without changing the selection, and afterwards the same id resolves to that selected tab (for example in `vd tab rename`).
 - **Renaming** goes through the tab's own *Rename tab* menu: `vd tab rename terminal:0x1A2B:2 "sandbox dev server"`. `--clear` gives the title back to the shell.
 - **Reading:** `vd tab show <tab> --content` shows the tab's last lines, i.e. its folder and recent commands. To read a background tab, `vd` selects it for a moment and then restores the previous selection.
-- **Off-desktop windows:** renaming or reading a tab in a window on another desktop asks you to switch to that desktop first.
+- **Off-desktop windows:** renaming or reading a tab in a window on another desktop (by `:active` or by number, like `terminal:0x1A2B:2`) asks you to switch to that desktop first. `vd tab focus terminal:0x1A2B:2` does that for you: it switches there, then selects tab 2.
 
 `vd tab move` picks the least disruptive way:
 1. If the target desktop already has a window of that browser, the tabs are added to it. `--new-window` turns this off.
@@ -158,14 +160,14 @@ A layout file says where things belong; `vd` works out the moves. Apply it, and 
 # work.vd.yaml
 version: 1
 desktops:                       # listed order = target order (only enforced with options.order: true)
-  - name: Main                  # matched by name, case-insensitively; created if missing
+  - name: Main                  # matched by its real name, case-insensitively; created if missing
     windows:                    # WINDOW selectors, as in `vd window list`
       - proc:spotify
       - proc:1password
     tabs:                       # TAB selectors, as in `vd tab list`
       - domain:bing.com
   - name: Orion
-    from: 4                     # claim existing desktop 4 (number or name) and rename it
+    from: 4                     # claim existing desktop 4 (number, name or id) and rename it
     windows:
       - proc:rider64
       - title:orion-billing
@@ -184,26 +186,29 @@ options:
 JSON with the same shape works too (`work.json`).
 
 ```text
-vd layout plan work.vd.yaml              # numbered changes + notes; changes nothing
+vd layout plan work.vd.yaml              # numbered changes + notes + "Plan id: 3f9a1c07b2"; changes nothing
 vd layout apply work.vd.yaml --dry-run   # the same plan, as apply reports it
 vd layout apply work.vd.yaml             # shows the plan, then asks "Apply N changes?"
-vd layout apply work.vd.yaml --yes       # scripts and agents
-vd layout rollback                       # undo the latest apply (asks; --yes, --dry-run)
+vd layout apply work.vd.yaml --expect 3f9a1c07b2 --yes   # scripts and agents: only the plan that was reviewed
+vd layout rollback                       # undo the latest apply (shows the steps, asks; --yes, --dry-run, --force)
 vd layout history                        # past applies: id, time, file, changes, failed, rolled back
 vd layout save today.vd.yaml             # the current state as a layout file (--force to overwrite)
 ```
 
+`apply` plans again against the state of that moment, which may differ from the plan you looked at. The plan id (`data.planId` in JSON) fingerprints the change list; with `--expect PLANID`, `apply` refuses (exit 6, nothing changed) when the fresh plan is a different one. Only one `apply` or `rollback` runs at a time; a second one fails right away (exit 6).
+
 **How a layout is resolved:**
-- Only what a rule matches moves. Everything else stays where it is, unless `options.others` names a desktop.
+- Only what a rule matches moves. Everything else stays where it is, unless `options.others` names a desktop. Even then the foreground window (normally the terminal running `vd`) stays, with a note.
+- A desktop entry matches a desktop by its real name, case-insensitively; a different case never renames it. An unnamed desktop has no name to match ("Desktop 3" is only its position), so claim it with `from:` (its number, or its id, which survives reordering). Two entries may share a name if each has a `from:`.
 - An item matched by rules of two different desktops is an error (exit 2) that names the item and both rules with their lines. Overlapping rules within one desktop are fine.
 - Tab rules win over window rules for the tabs they match. A browser window matched by a window rule moves with its other tabs, after the matched ones have left. A window whose every tab is matched by tab rules is placed by those alone.
 - Tabs move the way `vd tab move` moves them: into a window of that browser already on the target desktop, as a whole window, or in a new window. Tabs are never added to a window that is about to leave the desktop. `window: own` always gives the matched tabs a window of their own; once they have one there, applying again leaves them alone.
 - `from:` can't point at a desktop another entry claims or names, and can't rename a desktop to a name an unlisted desktop already has.
 - Pinned windows are skipped with a note. Tabs of browsers without the extension can't match; the plan says so.
-- Terminal tabs are renamed only in windows on the current desktop; the others become notes.
+- Terminal tabs are renamed only in windows on the current desktop; the others (also numbered ids like `terminal:0x1A2B:2` of a window elsewhere) become notes. Two `terminal:` entries that name the same tab with different titles are an error.
 - Mistakes in the file (unknown keys, wrong types, bad selectors, YAML syntax) are usage errors (exit 2) that give the line.
 
-**Apply** makes the changes in this order: desktops (create, rename, reorder), Terminal titles (before their windows can leave the current desktop), tabs, windows. You stay on the desktop you were looking at. A failing change does not stop the rest: `data.failed` lists it with the reason, and the exit code is non-zero. In a terminal, `apply` shows the plan and asks; otherwise it needs `--yes` (see [Prompts](#prompts-and-non-interactive-use)).
+**Apply** makes the changes in this order: desktops (create, rename, reorder), Terminal titles (before their windows can leave the current desktop), tabs, windows. You stay on the desktop you were looking at. A Terminal tab is renamed only if the tab at its position still has the title the plan saw. A failing change does not stop the rest: `data.failed` lists it with the reason, and the exit code is non-zero. In a terminal, `apply` shows the plan and asks; otherwise it needs `--yes` (see [Prompts](#prompts-and-non-interactive-use)).
 
 **Journal and rollback.** Before each change, `apply` records it, together with what it takes to undo it, in `%LOCALAPPDATA%\vd\layouts\journal\<yyyyMMdd-HHmmss>.json` (the newest 20 are kept). Even an interrupted or partly failed apply can therefore be rolled back. `vd layout rollback [ID]` undoes the latest apply that wasn't rolled back yet (or the one you name), newest change first:
 - windows go back to their desktop, unless they were closed;
@@ -212,9 +217,14 @@ vd layout save today.vd.yaml             # the current state as a layout file (-
 - the desktop order goes back;
 - desktops the layout created are removed, but only if they are empty.
 
-Every undo checks the live state first, so rolling back a journal again only undoes what is left of it.
+Every undo checks the live state first, so rolling back a journal again only undoes what is left of it. In particular:
+- **Only what the apply moved, and only where it put it.** A window must still belong to the same process (handles are reused once a window closes); a tab must still show the same page, unless the browser has not restarted since (its tab ids start over). Something you moved on since the apply stays; `--force` takes it back anyway.
+- **After a restart** of Windows, `rollback` warns that the journal predates it, and only undoes what it can still identify.
+- **Not yet is not never.** A step that can't be undone right now (the browser's extension is not connected, a Terminal window is on another desktop, a created desktop still has windows) is reported as *not yet* (`data.blocked`). The journal then counts as partly rolled back (`vd layout history` says so), and a plain `vd layout rollback` keeps picking it, never an older apply, until it is done. Only things that are gone for good count as done.
 
-**Save** writes one entry per desktop. Windows become `proc:NAME` when all of an app's windows share a desktop, otherwise one `title:` rule per window (its handle when the title isn't unique). Browser tabs become `url:<exact URL>` (the tab id when the URL is open on several desktops), and their windows get no window rule. Pinned windows and Terminal titles are not saved. `save` checks that planning the file right away changes nothing.
+In a terminal, `rollback` lists what it would undo before it asks.
+
+**Save** writes one entry per desktop, and only rules that last. Desktops are saved by name; unnamed ones, and ones whose name another desktop shares, also by id (`from: <GUID>`). Windows become `proc:NAME` when all of an app's windows share a desktop, otherwise `title:` with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped. Browser tabs become `url=<exact URL>`, or `url:` without the query string when that still matches only that tab; new-tab pages are left out, and their windows get no window rule. Handles and tab ids are never written: a window or tab with nothing lasting to go by (also Terminal and unconnected browser windows, which are titled after their selected tab) is left out, listed in the file's header and in the output (`data.unsaved`). Pinned windows and Terminal titles are not saved. Before writing, `save` reads the file back and checks that planning it right away changes nothing; it never writes a file it can't read.
 
 ## Agent skill: organize-desktops
 
@@ -227,7 +237,7 @@ To use it, copy the folder to `~/.claude/skills/`, then ask Claude to "sort my d
 
 ## Flags, environment and precedence
 
-All flags come **after** the command (`vd desktop list --json`, not `vd --json desktop list`). This is a Spectre.Console.Cli constraint. An unknown flag is a usage error (exit 2), so a typo like `--dryrun` never runs the command for real.
+All flags come **after** the command (`vd desktop list --json`, not `vd --json desktop list`). This is a Spectre.Console.Cli constraint. An unknown flag is a usage error (exit 2), so a typo like `--dryrun` never runs the command for real; so is anything after `--`, which no command takes.
 
 | Flag | Where | Meaning |
 |---|---|---|
@@ -279,7 +289,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 | 1 | Shell call failed or unexpected error (a diagnostic log is written), the browser extension failed or did not answer, or the layout journal could not be written | `shell_error`, `internal`, `browser_error`, `journal_error` |
 | 2 | Usage error, ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
 | 5 | Desktop, window or file not found | `not_found` |
-| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported, `vd doctor` found vd cannot work here | `conflict`, `unsupported` |
+| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported, `vd doctor` found vd cannot work here, a layout plan differs from `--expect`, another `layout apply`/`rollback` is running | `conflict`, `unsupported` |
 | 10 | Cancelled (declined the prompt, Ctrl+C) | `cancelled` |
 
 ## Errors and diagnostics

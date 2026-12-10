@@ -17,12 +17,19 @@ public static class NativeHost
     private static readonly TimeSpan ExtensionTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// Chromium passes <c>chrome-extension://ID/</c> first; Firefox passes the host manifest path and the add-on id.
+    /// Only the exact shapes browsers use, since host mode takes over stdin and stdout: Chromium passes
+    /// <c>chrome-extension://ID/</c>, on Windows followed by <c>--parent-window=N</c>; Firefox passes the host
+    /// manifest path and the add-on id. Anything else (say <c>vd tab list vd-tabs@…</c>) is a normal command.
     /// </summary>
-    public static bool IsInvocation(IReadOnlyList<string> args) =>
-        args.Count > 0
-        && (args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
-            || args.Contains(BrowserSetup.FirefoxExtensionId, StringComparer.Ordinal));
+    public static bool IsInvocation(IReadOnlyList<string> args) => args switch
+    {
+        [var origin] => IsChromiumOrigin(origin),
+        [var origin, var parent] => IsChromiumOrigin(origin) && parent.StartsWith("--parent-window=", StringComparison.Ordinal),
+        _ => false,
+    } || args is [var manifest, BrowserSetup.FirefoxExtensionId] && manifest.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsChromiumOrigin(string arg) =>
+        arg.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) && arg.EndsWith('/');
 
     public static int Run()
     {

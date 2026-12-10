@@ -1,5 +1,7 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Vd.Cli.Common;
 using Vd.Cli.Shell;
 using Vd.Cli.Tabs;
@@ -9,20 +11,25 @@ using YamlDotNet.Serialization;
 namespace Vd.Cli.Layouts;
 
 /// <summary>
-/// Describes the current state as a layout, so that applying it later puts things back here.
+/// Describes the current state as a layout, so that applying it later puts things back here. Only durable rules
+/// are written; a rule that would match something else tomorrow is worse than none.
 /// <list type="bullet">
-/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop, otherwise one <c>title:</c> rule per
-/// window, or its handle when the title also matches windows elsewhere.</item>
-/// <item>Tabs of connected browsers: <c>url:</c> with the exact URL (an id when the URL is also open elsewhere). Their
-/// windows get no window rule: the tab rules place them.</item>
+/// <item>Desktops: by name; unnamed ones, and ones whose name another desktop shares, also by id (<c>from: GUID</c>).</item>
+/// <item>Windows: <c>proc:NAME</c> when all of that app's windows share a desktop, otherwise <c>title:</c> with spinner
+/// glyphs and the app's suffix stripped. Never a handle: windows without a lasting, unique title are left out with a note,
+/// and so are Terminal and browser windows, whose title is only that of their selected tab.</item>
+/// <item>Tabs of connected browsers: <c>url=EXACT</c>, or <c>url:</c> without the query string when that still matches
+/// only this tab. Never an id. New-tab pages are left out. Their windows get no window rule: the tab rules place them.</item>
 /// </list>
 /// Every rule is checked against the live state to match only things on its own desktop.
 /// </summary>
-public static class LayoutExporter
+public static partial class LayoutExporter
 {
-    public sealed record SavedDesktop(string Name, IReadOnlyList<string> Windows, IReadOnlyList<string> Tabs);
+    /// <param name="From">The desktop's id, when its name alone cannot find it again.</param>
+    public sealed record SavedDesktop(string Name, string? From, IReadOnlyList<string> Windows, IReadOnlyList<string> Tabs);
 
-    public sealed record Export(IReadOnlyList<SavedDesktop> Desktops, IReadOnlyList<LayoutNote> Notes)
+    /// <param name="Unsaved">Windows and tabs left out because nothing about them lasts (their handle or id would).</param>
+    public sealed record Export(IReadOnlyList<SavedDesktop> Desktops, IReadOnlyList<LayoutNote> Notes, IReadOnlyList<string> Unsaved)
     {
         public int Windows => Desktops.Sum(d => d.Windows.Count);
         public int Tabs => Desktops.Sum(d => d.Tabs.Count);
@@ -33,6 +40,7 @@ public static class LayoutExporter
         var desktops = shell.GetDesktops();
         var windows = shell.GetWindows();
         var notes = new List<LayoutNote>();
+        var unsaved = new List<string>();
         var browserWindows = snapshot.Browsers.SelectMany(s => s.Windows.Values).Select(w => w.Handle).ToHashSet();
 
         var windowRules = desktops.ToDictionary(d => d.Id, _ => new List<string>());
@@ -51,16 +59,24 @@ public static class LayoutExporter
             {
                 if (window.DesktopId is not { } desktop)
                 {
-                    notes.Add(new LayoutNote("skipped", $"Window {window.HandleHex} {window.ProcessName} '{WindowFormat.Truncate(window.Title, 40)}' is on no known desktop; left out."));
+                    notes.Add(new LayoutNote("skipped", $"Window {Describe(window)} is on no known desktop; left out."));
                     continue;
                 }
 
-                var title = $"title:{window.Title}";
-                windowRules[desktop].Add(!string.IsNullOrWhiteSpace(window.Title) && OnlyOn(shell, title, desktop) ? title : window.HandleHex);
+                if (WindowRule(shell, window, desktop) is { } rule)
+                {
+                    if (!windowRules[desktop].Contains(rule, StringComparer.Ordinal))
+                        windowRules[desktop].Add(rule);
+                }
+                else
+                {
+                    unsaved.Add($"window {Describe(window)}");
+                }
             }
         }
 
         var tabRules = desktops.ToDictionary(d => d.Id, _ => new List<string>());
+        var newTabs = 0;
         foreach (var tab in snapshot.Tabs.Where(t => !t.IsTerminal))
         {
             if (tab.Window is not { IsOnAllDesktops: false, DesktopId: { } desktop })
@@ -70,26 +86,101 @@ public static class LayoutExporter
                 continue;
             }
 
+            if (IsNewTabPage(tab.Url))
+            {
+                newTabs++;
+                continue;
+            }
+
             var rule = TabRule(tab, desktop, snapshot);
             if (rule is null)
-                notes.Add(new LayoutNote("skipped", $"Tab {tab.Id} '{WindowFormat.Truncate(tab.Title, 40)}' cannot be told apart from tabs on other desktops; left out."));
+                unsaved.Add($"tab '{WindowFormat.Truncate(tab.Title, 40)}' ({WindowFormat.Truncate(tab.Url ?? "no URL", 60)})");
             else if (!tabRules[desktop].Contains(rule, StringComparer.Ordinal))
                 tabRules[desktop].Add(rule);
         }
 
-        foreach (var app in snapshot.Unconnected)
-            notes.Add(new LayoutNote("unconnected", $"{TabApps.DisplayName(app)} is not connected, so its windows are saved whole, without tab rules. Run 'vd setup {app}'."));
+        if (newTabs > 0)
+            notes.Add(new LayoutNote("skipped", $"{(newTabs == 1 ? "1 new-tab page was" : $"{newTabs} new-tab pages were")} left out: a rule for one would match every new tab."));
 
-        var saved = desktops.Select(d => new SavedDesktop(d.Name ?? d.DisplayName, windowRules[d.Id], tabRules[d.Id])).ToList();
-        return new Export(saved, notes);
+        if (unsaved.Count > 0)
+        {
+            notes.Add(new LayoutNote("unsaved",
+                $"Not saved: {unsaved.Count} item(s) have no stable identity (only a handle, a tab id or a title that changes): {string.Join("; ", unsaved.Take(8))}"
+                + (unsaved.Count > 8 ? $"; and {unsaved.Count - 8} more." : ".")
+                + " They stay wherever they are when the layout is applied."));
+        }
+
+        foreach (var app in snapshot.Unconnected)
+            notes.Add(new LayoutNote("unconnected", $"{TabApps.DisplayName(app)} is not connected, so its tabs are not saved and its windows only by app. Run 'vd setup {app}'."));
+
+        var saved = desktops.Select(d => new SavedDesktop(
+                d.Name ?? d.DisplayName,
+                NeedsId(d, desktops) ? d.Id.ToString() : null,
+                windowRules[d.Id],
+                tabRules[d.Id]))
+            .ToList();
+        return new Export(saved, notes, unsaved);
+    }
+
+    /// <summary>
+    /// "Desktop 3" is a position, not a name, and two desktops may share a name: such desktops are claimed by id.
+    /// </summary>
+    private static bool NeedsId(DesktopInfo desktop, IReadOnlyList<DesktopInfo> desktops) =>
+        desktop.Name is null
+        || desktops.Count(d => d.Name?.Equals(desktop.Name, StringComparison.OrdinalIgnoreCase) == true) > 1;
+
+    private static string? WindowRule(IVirtualDesktopShell shell, WindowInfo window, Guid desktop)
+    {
+        // Terminal and browser windows are titled after their selected tab, which is not the window.
+        if (TabApps.ByProcess(window.ProcessName) is not null)
+            return null;
+
+        var bare = StripStatus(window.Title);
+        foreach (var title in new[] { StripAppSuffix(bare), bare }.Distinct(StringComparer.Ordinal))
+        {
+            var rule = $"title:{title}";
+            if (!string.IsNullOrWhiteSpace(title) && OnlyOn(shell, rule, desktop))
+                return rule;
+        }
+
+        return null;
     }
 
     private static string? TabRule(TabInfo tab, Guid desktop, TabSnapshot snapshot)
     {
-        if (!string.IsNullOrWhiteSpace(tab.Url) && TabsOnlyOn(snapshot, $"url:{tab.Url}", desktop))
-            return $"url:{tab.Url}";
-        return TabsOnlyOn(snapshot, tab.Id, desktop) ? tab.Id : null;
+        if (string.IsNullOrWhiteSpace(tab.Url))
+            return null;
+
+        // Query strings and fragments are mostly session and tracking noise (search ids, utm_…); without them the
+        // rule lasts, as long as it still finds this tab and nothing else.
+        if (Uri.TryCreate(tab.Url, UriKind.Absolute, out var uri) && (uri.Query.Length > 1 || uri.Fragment.Length > 1))
+        {
+            var page = $"url:{uri.GetLeftPart(UriPartial.Path)}";
+            if (Matches(snapshot, page) is [var only] && only == tab)
+                return page;
+        }
+
+        var exact = $"{TabSelector.ExactUrlPrefix}{tab.Url}";
+        return TabsOnlyOn(snapshot, exact, desktop) ? exact : null;
     }
+
+    /// <summary>Browser start pages: a rule for one would match every new tab, everywhere.</summary>
+    public static bool IsNewTabPage(string? url) => url is not null && NewTabPage().IsMatch(url);
+
+    [GeneratedRegex(@"^(about:(blank|home|newtab|privatebrowsing)|[a-z-]+://(newtab|new-tab-page|startpage|local-ntp)(/.*)?)$", RegexOptions.IgnoreCase)]
+    private static partial Regex NewTabPage();
+
+    /// <summary>Leading spinner and status glyphs, as Claude Code and other tools put them before their title (◐ ✳ ⠋ ●).</summary>
+    public static string StripStatus(string title) => LeadingStatus().Replace(title, string.Empty).Trim();
+
+    [GeneratedRegex(@"^[\s\*·•●◐-◓✢-✽⠀-⣿]+")]
+    private static partial Regex LeadingStatus();
+
+    /// <summary>" - Visual Studio Code", " — Mozilla Firefox", " – File Explorer" and the like.</summary>
+    public static string StripAppSuffix(string title) => AppSuffix().Replace(title, string.Empty).Trim();
+
+    [GeneratedRegex(@"\s+[-–—]\s+(Mozilla Firefox|Microsoft​?\s?Edge|Google Chrome|Brave|Opera|Vivaldi|Datei-Explorer|File Explorer|Visual Studio Code|Cursor)$", RegexOptions.IgnoreCase)]
+    private static partial Regex AppSuffix();
 
     private static bool OnlyOn(IVirtualDesktopShell shell, string rule, Guid desktop)
     {
@@ -103,23 +194,30 @@ public static class LayoutExporter
         }
     }
 
-    private static bool TabsOnlyOn(TabSnapshot snapshot, string rule, Guid desktop)
+    private static IReadOnlyList<TabInfo> Matches(TabSnapshot snapshot, string rule)
     {
         try
         {
-            return TabSelector.Resolve(rule, snapshot, 0).All(t => t.Window is { IsOnAllDesktops: false } w && w.DesktopId == desktop);
+            return TabSelector.Resolve(rule, snapshot, 0);
         }
         catch (CliException)
         {
-            return false;
+            return [];
         }
     }
+
+    private static bool TabsOnlyOn(TabSnapshot snapshot, string rule, Guid desktop) =>
+        Matches(snapshot, rule) is { Count: > 0 } tabs && tabs.All(t => t.Window is { IsOnAllDesktops: false } w && w.DesktopId == desktop);
+
+    private static string Describe(WindowInfo w) => $"{w.HandleHex} {w.ProcessName} '{WindowFormat.Truncate(w.Title, 40)}'";
 
     public static string Serialize(Export export, bool json, DateTimeOffset time)
     {
         var desktops = export.Desktops.Select(d =>
         {
             var entry = new Dictionary<string, object> { ["name"] = d.Name };
+            if (d.From is not null)
+                entry["from"] = d.From;
             if (d.Windows.Count > 0)
                 entry["windows"] = d.Windows;
             if (d.Tabs.Count > 0)
@@ -143,7 +241,18 @@ public static class LayoutExporter
             }) + Environment.NewLine;
         }
 
-        var yaml = new SerializerBuilder().Build().Serialize(document);
-        return $"# vd layout, saved {time:yyyy-MM-dd HH:mm}. Apply with 'vd layout apply <this file>'; undo with 'vd layout rollback'.{Environment.NewLine}{yaml}";
+        // Quoted where YAML would read something else: a desktop called 'null', '~', 'yes' or '42' stays a name.
+        var yaml = new SerializerBuilder().WithQuotingNecessaryStrings().Build().Serialize(document);
+        var header = new StringBuilder()
+            .AppendLine($"# vd layout, saved {time:yyyy-MM-dd HH:mm}. Apply with 'vd layout apply <this file>'; undo with 'vd layout rollback'.")
+            .AppendLine("# Unnamed desktops are claimed by id ('from:'), so they keep their place after a reorder.");
+        if (export.Unsaved.Count > 0)
+        {
+            header.AppendLine($"# Not saved, because nothing about them lasts (they stay where they are when this is applied):");
+            foreach (var item in export.Unsaved)
+                header.AppendLine($"#   {item.ReplaceLineEndings(" ")}");
+        }
+
+        return header + yaml;
     }
 }

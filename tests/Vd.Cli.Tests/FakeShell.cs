@@ -33,6 +33,12 @@ internal sealed class FakeShell : IVirtualDesktopShell
     /// <summary>The desktop API fails, as when explorer restarted or the build changed the interface.</summary>
     public bool Broken { get; set; }
 
+    /// <summary>Windows whose move fails with a shell error (an unexpected COM failure), not a refusal.</summary>
+    public HashSet<nint> ShellFailing { get; } = [];
+
+    /// <summary>Runs after each created desktop, e.g. to change the world in the middle of an apply.</summary>
+    public Action? AfterCreate { get; set; }
+
     public static Guid Id(int n) => new($"00000000-0000-0000-0000-{n:D12}");
 
     public IReadOnlyList<DesktopInfo> GetDesktops() => Broken
@@ -46,7 +52,9 @@ internal sealed class FakeShell : IVirtualDesktopShell
         var id = Guid.NewGuid();
         _desktops.Add((id, name));
         Calls.Add($"create {name}");
-        return GetDesktops()[^1];
+        var created = GetDesktops()[^1];
+        AfterCreate?.Invoke();
+        return created;
     }
 
     public void RenameDesktop(Guid desktopId, string? name)
@@ -89,6 +97,8 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public void MoveWindow(nint handle, Guid desktopId)
     {
+        if (ShellFailing.Contains(handle))
+            throw CliException.Shell($"Moving window 0x{(long)handle:X} failed. (HRESULT 0x8000FFFF)", null, new InvalidOperationException("E_UNEXPECTED"));
         Refuse(handle);
         _windows.Single(w => w.Handle == handle).Desktop = desktopId;
         Calls.Add($"move-window 0x{(long)handle:X} {Number(desktopId)}");

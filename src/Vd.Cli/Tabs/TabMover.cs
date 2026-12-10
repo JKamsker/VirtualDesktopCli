@@ -12,8 +12,12 @@ public sealed class TabMover(IVirtualDesktopShell shell, IWindowHints hints, Cli
     private static readonly TimeSpan NewWindowTimeout = TimeSpan.FromSeconds(5);
 
     /// <returns>The window the tabs are in afterwards, when vd knows it.</returns>
-    public WindowInfo? Execute(TabMoveStep step, DesktopInfo desktop)
+    public WindowInfo? Execute(TabMoveStep step, DesktopInfo desktop) => Execute(step, desktop, out _);
+
+    /// <param name="browserWindowId">The browser's id of the window the tabs are in afterwards, when known.</param>
+    public WindowInfo? Execute(TabMoveStep step, DesktopInfo desktop, out int? browserWindowId)
     {
+        browserWindowId = step.BrowserWindowId;
         switch (step.Kind)
         {
             case TabMoveKind.WholeWindow:
@@ -31,6 +35,7 @@ public sealed class TabMover(IVirtualDesktopShell shell, IWindowHints hints, Cli
                 var before = shell.GetWindows().Select(w => w.Handle).ToHashSet();
                 runtime.Trace($"moving {step.Tabs.Count} {step.App} tabs into a new window");
                 var created = step.Session!.Connection.Move(step.Tabs.Select(t => t.TabId!.Value).ToList(), null);
+                browserWindowId = created.WindowId;
 
                 var window = WaitForNewWindow(processName, before, step.Tabs[0].Title)
                     ?? throw CliException.Conflict(

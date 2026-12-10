@@ -6,13 +6,14 @@ using Vd.Cli.Windows;
 namespace Vd.Cli.Tabs;
 
 /// <summary>JSON shape for a tab.</summary>
+/// <param name="Index">0-based position in its window; null for a partial Terminal entry, whose position is unknown.</param>
 public sealed record TabView(
     string Id,
     string App,
     string Title,
     string? Url,
     string? Domain,
-    int Index,
+    int? Index,
     bool Active,
     bool Pinned,
     string? Group,
@@ -27,7 +28,7 @@ public sealed record TabView(
         t.Title,
         t.Url,
         t.Domain,
-        t.Index,
+        t.Partial ? null : t.Index,
         t.Active,
         t.Pinned,
         t.Group,
@@ -157,7 +158,9 @@ public static class TabFormat
         if (t.Url is not null)
             grid.AddRow("[grey]URL[/]", Markup.Escape(t.Url));
         grid.AddRow("[grey]App[/]", Markup.Escape(TabApps.DisplayName(t.App)));
-        grid.AddRow("[grey]Window[/]", t.Window is { } w ? $"{w.HandleHex} (tab {t.Index + 1})" : "[grey]not identified[/]");
+        grid.AddRow("[grey]Window[/]", t.Window is { } w
+            ? $"{w.HandleHex} ({(t.Partial ? "selected tab, position unknown" : $"tab {t.Index + 1}")})"
+            : "[grey]not identified[/]");
         grid.AddRow("[grey]Desktop[/]", DesktopColumn(t));
         if (t.Group is not null)
             grid.AddRow("[grey]Group[/]", Markup.Escape(t.Group));

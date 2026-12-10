@@ -10,7 +10,13 @@ namespace Vd.Cli.Layouts;
 /// with what it takes to undo it, then made, then marked done or failed. A failing change does not stop the rest.
 /// The user stays on the desktop they were looking at.
 /// </summary>
-public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs terminal, TabMover mover, ILayoutJournal journal, CliRuntime runtime)
+public sealed class LayoutExecutor(
+    IVirtualDesktopShell shell,
+    ITerminalTabs terminal,
+    TabMover mover,
+    ILayoutJournal journal,
+    SystemBoot boot,
+    CliRuntime runtime)
 {
     public sealed record Outcome(LayoutJournalRecord Journal, IReadOnlyList<ChangeView> Changes, IReadOnlyList<(ChangeView Change, CliException Error)> Failed);
 
@@ -23,6 +29,7 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
             Time = now,
             File = Path.GetFullPath(plan.File.Path),
             Planned = plan.Changes.Count,
+            BootTime = boot.Time,
         };
 
         var created = new Dictionary<PlannedDesktop, Guid>();
@@ -71,6 +78,8 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
         switch (change)
         {
             case CreateDesktopChange c:
+                // Journaled with the name before the desktop exists: if vd stops between creating it and recording
+                // its id, rollback can still find it by this name.
                 step.NewName = c.Desktop.Name;
                 return () =>
                 {
@@ -101,11 +110,23 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
 
             case RenameTerminalChange t:
             {
-                var window = t.Tab.Window!;
+                // Tabs are addressed by position, and a tab opened or closed since the plan shifts the others:
+                // only rename the tab that still carries the title the plan saw there.
+                var window = Live(t.Tab.Window!.Handle);
+                var live = terminal.GetTabs(window.Handle);
+                if (t.Tab.Index >= live.Count || live[t.Tab.Index].Title != t.Tab.Title)
+                {
+                    var now = t.Tab.Index < live.Count ? $"is called '{live[t.Tab.Index].Title}' now" : "is gone";
+                    throw CliException.Conflict(
+                        $"Tab {t.Tab.Index + 1} of Terminal window {window.HandleHex} {now}, not '{t.Tab.Title}' as planned, so it was not renamed.",
+                        "Run 'vd layout plan' again to see the tabs as they are now.");
+                }
+
                 step.Window = window.Handle;
                 step.Process = window.ProcessName;
+                step.ProcessId = window.ProcessId;
                 step.TabIndex = t.Tab.Index;
-                step.OldTitle = t.Tab.Title;
+                step.OldTitle = live[t.Tab.Index].Title;
                 step.NewTitle = t.Title;
                 return () => terminal.Rename(window.Handle, t.Tab.Index, t.Title);
             }
@@ -117,6 +138,7 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
                 step.App = tabStep.App;
                 step.ToDesktopId = desktop.Id;
                 step.Mode = tabStep.Kind.ToString();
+                step.Session = tabStep.Tabs.Select(tab => tab.Connection?.Info.HostProcessId).FirstOrDefault(pid => pid is not null);
 
                 var desktopOf = tabStep.Tabs.Select(tab => tab.Window?.Handle).OfType<nint>().Distinct()
                     .ToDictionary(h => h, h => shell.DescribeWindow(h)?.DesktopId);
@@ -130,11 +152,24 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
                     var window = Live(tabStep.Window!.Handle);
                     step.Window = window.Handle;
                     step.Process = window.ProcessName;
+                    step.ProcessId = window.ProcessId;
                     step.Title = window.Title;
                     step.FromDesktopId = window.DesktopId;
                 }
 
-                return () => mover.Execute(tabStep, desktop);
+                return () =>
+                {
+                    // Recorded even when finding the new window fails afterwards: the tabs did move into it.
+                    int? target = null;
+                    try
+                    {
+                        mover.Execute(tabStep, desktop, out target);
+                    }
+                    finally
+                    {
+                        step.ToWindowId = target;
+                    }
+                };
             }
 
             case MoveWindowChange w:
@@ -143,6 +178,7 @@ public sealed class LayoutExecutor(IVirtualDesktopShell shell, ITerminalTabs ter
                 var window = Live(w.Window.Handle);
                 step.Window = window.Handle;
                 step.Process = window.ProcessName;
+                step.ProcessId = window.ProcessId;
                 step.Title = window.Title;
                 step.FromDesktopId = window.DesktopId;
                 step.ToDesktopId = desktop.Id;

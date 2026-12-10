@@ -84,6 +84,18 @@ public sealed class SetupTests : IDisposable
     }
 
     [Fact]
+    public void Setting_up_one_browser_refreshes_the_unpacked_extension_every_registered_chromium_browser_loads()
+    {
+        Assert.Equal(0, _cli.Run("setup", "edge", "--no-open").ExitCode);
+        var script = Path.Combine(_cli.Setup.DataDirectory, "extension", "chromium", "background.js");
+        File.WriteAllText(script, "// the extension of an older vd");
+
+        Assert.Equal(0, _cli.Run("setup", "firefox", "--no-open").ExitCode);
+
+        Assert.Equal(File.ReadAllText(Path.Combine(_cli.Setup.ExtensionSourceDirectory, "background.js")), File.ReadAllText(script));
+    }
+
+    [Fact]
     public void The_launcher_is_written_in_the_console_code_page_so_cmd_reads_non_ascii_paths()
     {
         _cli.Setup.DotnetExecutable = @"C:\Users\Jürgen\.dotnet\dotnet.exe";

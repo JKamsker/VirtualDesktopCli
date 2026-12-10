@@ -83,9 +83,20 @@ jobs:
             Compress-Archive -Path "$dir/*" -DestinationPath "artifacts/vd-tabs-$flavor.zip" -Force
           }
 
+      # $versionArg is $null without a tag, and PowerShell then passes no argument at all.
+      - name: Build
+        run: |
+          $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
+          dotnet build -c Release $versionArg
+
+      - name: Test
+        run: dotnet test -c Release --no-build
+
       # Optional: API keys from addons.mozilla.org > Developer Hub > Manage API Keys. With them, stable
       # tags sign the Firefox add-on so users can install it permanently. Prereleases are not signed:
       # every signed version stays on addons.mozilla.org for good, and signing must never block a beta.
+      # Signing comes only after the tests pass: AMO signs each version once, so a release that then
+      # failed its tests would have used up its version number for nothing.
       # A step's `if` cannot read secrets, so this step only reports whether the keys exist; the secrets
       # are given to the two steps that need them and to nothing else.
       - name: Check for AMO keys
@@ -109,19 +120,11 @@ jobs:
           Copy-Item $xpi extension/vd-tabs-firefox.xpi
           Copy-Item $xpi artifacts/vd-tabs-firefox.xpi
 
-      # $versionArg is $null without a tag, and PowerShell then passes no argument at all.
-      - name: Build
-        run: |
-          $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
-          dotnet build -c Release $versionArg
-
-      - name: Test
-        run: dotnet test -c Release --no-build
-
+      # Not --no-build: the signed .xpi only exists now, after Build, and the build picks it up into the tool.
       - name: Pack
         run: |
           $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
-          dotnet pack src/Vd.Cli -c Release --no-build $versionArg -o artifacts
+          dotnet pack src/Vd.Cli -c Release $versionArg -o artifacts
 
       - name: Standalone builds
         run: |

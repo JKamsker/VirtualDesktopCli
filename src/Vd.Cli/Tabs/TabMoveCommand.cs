@@ -123,7 +123,8 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
             return ExitCodes.Success;
         }
 
-        foreach (var (step, error) in failed)
+        // A single failure is the error itself; repeating it as a warning would only say it twice.
+        foreach (var (step, error) in failed.Count > 1 ? failed : [])
             runtime.Warn($"Did not move {TabFormat.Subject(step.Tabs)}: {error.Message}");
         return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
             $"{failed.Count} of {plan.Steps.Count} moves failed."));

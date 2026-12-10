@@ -11,10 +11,13 @@ public static class TerminalReach
         if (tab.Window is not { IsOnAllDesktops: false, DesktopId: { } desktop } window || desktop == shell.CurrentDesktopId())
             return;
 
-        throw CliException.Conflict(
-            $"{TabInfo.PartialReason}, and {tab.Id} is on desktop {window.DesktopNumber}.",
-            $"Run 'vd desktop switch {window.DesktopNumber}' (or 'vd tab focus {tab.Id}'), then try again.");
+        throw OnOtherDesktop(tab.Id, window);
     }
+
+    /// <summary>The tab <paramref name="id"/> is in a Terminal window on another desktop, where vd cannot reach it.</summary>
+    public static CliException OnOtherDesktop(string id, WindowInfo window) => CliException.Conflict(
+        $"{TabInfo.PartialReason}, and {id} is on desktop {window.DesktopNumber}.",
+        $"Run 'vd desktop switch {window.DesktopNumber}' (or 'vd tab focus {id}'), then try again.");
 
     /// <summary>Renaming goes through the tab's menu, which a window with a hidden tab row does not have.</summary>
     public static CliException HiddenTabRow() => CliException.Unsupported(

@@ -11,7 +11,7 @@ namespace Vd.Cli.Layouts;
 /// </summary>
 public interface ILayoutJournal
 {
-    /// <summary>A fresh, sortable id (yyyyMMdd-HHmmss, with a suffix if that second is taken).</summary>
+    /// <summary>A fresh, sortable id (yyyyMMdd-HHmmss, with a suffix if that second is taken), reserved for the caller.</summary>
     string NewId(DateTimeOffset time);
 
     void Save(LayoutJournalRecord record);
@@ -32,11 +32,20 @@ public sealed class LayoutJournalRecord
     public int Planned { get; set; }
     public List<LayoutJournalStep> Steps { get; set; } = [];
 
-    /// <summary>Set once a rollback undid everything it could without a failure.</summary>
+    /// <summary>When Windows started before this apply. Handles, process ids and tab ids only mean the same thing within one boot.</summary>
+    public DateTimeOffset? BootTime { get; set; }
+
+    /// <summary>
+    /// Set once a rollback undid everything it could: nothing failed, and nothing is only waiting for a better
+    /// moment (a browser to connect, a desktop to be switched to). Until then a plain rollback picks this journal again.
+    /// </summary>
     public DateTimeOffset? RolledBackAt { get; set; }
 
     /// <summary>Steps the last rollback attempt could not undo; a later rollback of this id tries again.</summary>
     public int RollbackFailed { get; set; }
+
+    /// <summary>Steps the last rollback attempt left for later, e.g. because the browser was not connected.</summary>
+    public int RollbackBlocked { get; set; }
 
     [JsonIgnore]
     public int Done => Steps.Count(s => s.Status == LayoutJournalStep.DoneStatus);
@@ -74,6 +83,10 @@ public sealed class LayoutJournalStep
     /// <summary>window.move, whole-window tab.move and terminal.rename: the window handle.</summary>
     public long? Window { get; set; }
     public string? Process { get; set; }
+
+    /// <summary>The window's process id: a handle reused by another window after a restart has another one.</summary>
+    public int? ProcessId { get; set; }
+
     public string? Title { get; set; }
     public Guid? FromDesktopId { get; set; }
     public Guid? ToDesktopId { get; set; }
@@ -87,6 +100,15 @@ public sealed class LayoutJournalStep
     public string? App { get; set; }
     public string? Mode { get; set; }
     public List<LayoutJournalTab>? Tabs { get; set; }
+
+    /// <summary>tab.move: the browser's id of the window the tabs went into; rollback only takes back tabs still there.</summary>
+    public int? ToWindowId { get; set; }
+
+    /// <summary>
+    /// tab.move: the process id of the browser's vd host. It lives as long as the browser session, so another one
+    /// means the browser restarted and its tab ids may name other tabs now.
+    /// </summary>
+    public int? Session { get; set; }
 }
 
 /// <param name="WindowId">The browser's id of the window the tab was in.</param>
@@ -106,10 +128,29 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
     public string NewId(DateTimeOffset time)
     {
         var id = time.ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var candidate = id;
-        for (var n = 2; File.Exists(PathOf(candidate)); n++)
-            candidate = $"{id}-{n}";
-        return candidate;
+        try
+        {
+            System.IO.Directory.CreateDirectory(Directory);
+
+            // Creating the file claims the id: two applies in the same second can never share a journal.
+            for (var n = 1; ; n++)
+            {
+                var candidate = n == 1 ? id : $"{id}-{n}";
+                try
+                {
+                    new FileStream(PathOf(candidate), FileMode.CreateNew, FileAccess.Write).Dispose();
+                    return candidate;
+                }
+                catch (IOException) when (File.Exists(PathOf(candidate)) && n < 1000)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CliException("journal_error", ExitCodes.Error, $"Cannot create a layout journal in {Directory}: {ex.Message}",
+                $"vd stops before changing anything it could not record. Check that {Directory} is writable.");
+        }
     }
 
     public void Save(LayoutJournalRecord record)
@@ -119,7 +160,8 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
-            isNew = !File.Exists(path);
+            // NewId leaves an empty file to reserve the id; the first real save is the new journal.
+            isNew = !File.Exists(path) || new FileInfo(path).Length == 0;
 
             // Write a temp file and swap it in, so a crash mid-write never leaves a truncated journal.
             var temp = path + ".tmp";

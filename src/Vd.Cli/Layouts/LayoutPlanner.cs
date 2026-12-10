@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Vd.Cli.Common;
 using Vd.Cli.Desktops;
 using Vd.Cli.Shell;
@@ -17,7 +18,7 @@ namespace Vd.Cli.Layouts;
 /// leave its desktop, and tabs already sitting in a window that moves with them stay put.</item>
 /// </list>
 /// </summary>
-public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal)
+public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal)
 {
     private const string ConflictHint = "Make the rules more specific (title:, url:, an id or a handle) so each item matches the rules of one desktop.";
 
@@ -35,7 +36,7 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
         foreach (var desktop in planned.Where(d => d.Created))
             context.Changes.Add(new CreateDesktopChange(desktop));
 
-        foreach (var desktop in planned.Where(d => d.Existing is { } e && (e.Name ?? e.DisplayName) != d.Name))
+        foreach (var desktop in planned.Where(d => d.Existing is { } e && NeedsRename(e, d.Name)))
             context.Changes.Add(new RenameDesktopChange(desktop, desktop.Existing!.Name, desktop.Name));
 
         if (file.Options.Order)
@@ -72,7 +73,7 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
         }
 
         if (others is not null)
-            SweepOthers(others, file.Options, windowClaims, tabPlan, context);
+            SweepOthers(others, file.Options, windowClaims, tabPlan, foreground, context);
 
         if (snapshot.Unconnected.Count > 0 && file.Desktops.Any(d => d.Tabs.Count > 0))
         {
@@ -104,11 +105,12 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
 
     private static List<PlannedDesktop> ResolveDesktops(LayoutFile file, IReadOnlyList<DesktopInfo> desktops)
     {
-        foreach (var group in file.Desktops.GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+        // Two desktops may share a name, but then 'from:' has to say which entry is which.
+        foreach (var group in file.Desktops.GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1 && g.Any(d => d.From is null)))
         {
             throw Error(file, group.Skip(1).First().Line,
                 $"desktop '{group.Key}' is listed twice (lines {string.Join(" and ", group.Select(d => d.Line))}).",
-                "Give each desktop entry its own name, and put all of its rules in one entry.");
+                "Give each desktop entry its own name and put all of its rules in one entry, or give each of them a 'from:'.");
         }
 
         var planned = new List<PlannedDesktop>();
@@ -128,9 +130,8 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
             }
             else
             {
+                // Only a real name counts: "Desktop 3" of an unnamed desktop is its position, which changes on reorder.
                 var named = desktops.Where(d => d.Name?.Equals(entry.Name, StringComparison.OrdinalIgnoreCase) == true).ToList();
-                if (named.Count == 0)
-                    named = desktops.Where(d => d.Name is null && d.DisplayName.Equals(entry.Name, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (named.Count > 1)
                 {
                     throw Error(file, entry.Line,
@@ -156,7 +157,7 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
         var claimed = planned.Where(p => p.Existing is not null).Select(p => p.Existing!.Id).ToHashSet();
         foreach (var desktop in planned.Where(p => p.Entry!.From is not null))
         {
-            var clash = desktops.FirstOrDefault(d => !claimed.Contains(d.Id) && d.DisplayName.Equals(desktop.Name, StringComparison.OrdinalIgnoreCase));
+            var clash = desktops.FirstOrDefault(d => !claimed.Contains(d.Id) && d.Name?.Equals(desktop.Name, StringComparison.OrdinalIgnoreCase) == true);
             if (clash is not null)
             {
                 throw Error(file, desktop.Entry!.Line,
@@ -187,8 +188,15 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
 
     private void PlanTerminalTitles(LayoutFile file, DesktopInfo current, nint foreground, Context context)
     {
+        var titled = new Dictionary<TabInfo, LayoutTerminalTitle>();
         foreach (var entry in file.Terminal)
         {
+            if (TabSelector.HiddenTerminalTab(entry.Tab, context.Snapshot) is { } hidden)
+            {
+                context.Notes.Add(HiddenNote(entry.Tab, hidden.Window, "its title is left alone", entry.Line));
+                continue;
+            }
+
             TabInfo tab;
             try
             {
@@ -201,14 +209,26 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
             }
             catch (CliException ex)
             {
-                throw Error(file, entry.Line, ex.Message, ex.Hint);
+                throw Error(file, entry.Line, ex.Message, LayoutHint(ex.Hint));
             }
 
             if (!tab.IsTerminal)
             {
-                throw Error(file, entry.Line, $"'{entry.Tab}' is a {TabApps.DisplayName(tab.App)} tab; only Windows Terminal tabs can be renamed.",
+                throw Error(file, entry.Line, $"'{entry.Tab}' is {Article(TabApps.DisplayName(tab.App))} tab; only Windows Terminal tabs can be renamed.",
                     "Use a terminal:0x…:N id from 'vd tab list --app terminal'.");
             }
+
+            // Two entries for one tab: the one applied last would win, so the file has to say which title it means.
+            if (titled.TryGetValue(tab, out var earlier))
+            {
+                if (earlier.Title == entry.Title)
+                    continue;
+                throw Error(file, entry.Line,
+                    $"'{entry.Tab}' and '{earlier.Tab}' (line {earlier.Line}) both name tab {tab.Id}, with different titles ('{entry.Title}' and '{earlier.Title}').",
+                    "Keep one 'terminal:' entry per tab.");
+            }
+
+            titled[tab] = entry;
 
             if (tab.Title == entry.Title)
             {
@@ -303,6 +323,12 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
         {
             foreach (var rule in desktop.Entry!.Tabs)
             {
+                if (TabSelector.HiddenTerminalTab(rule.Match, context.Snapshot) is { } hidden)
+                {
+                    context.Notes.Add(HiddenNote(rule.Match, hidden.Window, "it stays where it is", rule.Line));
+                    continue;
+                }
+
                 IReadOnlyList<TabInfo> matches;
                 try
                 {
@@ -315,7 +341,7 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
                 }
                 catch (CliException ex)
                 {
-                    throw Error(context.File, rule.Line, ex.Message, ex.Hint);
+                    throw Error(context.File, rule.Line, ex.Message, LayoutHint(ex.Hint));
                 }
 
                 foreach (var tab in matches)
@@ -434,8 +460,13 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
 
             foreach (var skip in plan.Skipped)
             {
-                var claim = tabClaims[toOriginal[skip.Tab]];
+                var original = toOriginal[skip.Tab];
+                var claim = tabClaims[original];
                 context.Notes.Add(new LayoutNote("skipped", $"Tab {skip.Tab.Id} '{WindowFormat.Truncate(skip.Tab.Title, 40)}' stays: {skip.Reason}", claim.Rule.Line));
+
+                // A rule placed this tab; 'others' must not carry its window off to another desktop instead.
+                if (original.Window is not null)
+                    result.Hosts.Add(original.Window.Handle);
             }
         }
 
@@ -462,9 +493,9 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
 
     /// <summary>
     /// <c>options.others</c>: windows no rule placed go to one desktop, except those holding tabs the plan keeps
-    /// or adds to, and windows that empty out.
+    /// or adds to, and windows that empty out. The foreground window (normally the terminal running vd) stays.
     /// </summary>
-    private void SweepOthers(PlannedDesktop others, LayoutOptions options, Dictionary<nint, WindowClaim> windowClaims, TabPlanResult tabs, Context context)
+    private void SweepOthers(PlannedDesktop others, LayoutOptions options, Dictionary<nint, WindowClaim> windowClaims, TabPlanResult tabs, nint foreground, Context context)
     {
         var placed = windowClaims.Keys
             .Concat(tabs.MovedWhole).Concat(tabs.JoinTargets).Concat(tabs.Hosts).Concat(tabs.Emptied).Concat(tabs.Kept)
@@ -474,9 +505,41 @@ public sealed class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog
         {
             if (window.IsOnAllDesktops || window.DesktopId is null || placed.Contains(window.Handle) || window.DesktopId == others.PlanId)
                 continue;
+
+            if (window.Handle == foreground)
+            {
+                context.Notes.Add(new LayoutNote("foreground",
+                    $"{Describe(window)} is in the foreground (normally the terminal running vd), so 'others' leaves it where it is. List it under a desktop to move it.",
+                    options.OthersLine));
+                continue;
+            }
+
             context.Changes.Add(new MoveWindowChange(window, others, $"'others: {options.Others}' (line {options.OthersLine})"));
         }
     }
+
+    /// <summary>
+    /// Names match case-insensitively, so 'main' keeps a desktop called 'Main'. An unnamed desktop claimed with
+    /// 'from:' under a generated name ('Desktop 3', as 'layout save' writes it) stays unnamed, wherever it is now.
+    /// </summary>
+    private static bool NeedsRename(DesktopInfo existing, string name) => existing.Name is { } current
+        ? !current.Equals(name, StringComparison.OrdinalIgnoreCase)
+        : !GeneratedName().IsMatch(name);
+
+    [GeneratedRegex(@"^Desktop \d+$", RegexOptions.IgnoreCase)]
+    private static partial Regex GeneratedName();
+
+    private static LayoutNote HiddenNote(string selector, WindowInfo window, string outcome, int line) => new("terminal",
+        $"'{selector}' is on desktop {window.DesktopNumber} (hidden): {TabInfo.PartialReason}, so {outcome}. Switch there ('vd tab focus {selector}') and plan again.",
+        line);
+
+    /// <summary>A layout rule always means every match, so hints about --all do not apply inside a layout file.</summary>
+    private static string? LayoutHint(string? hint) =>
+        hint?.Contains("--all", StringComparison.Ordinal) == true
+            ? "Use a more specific selector, like an id from 'vd tab list' or a handle from 'vd window list'."
+            : hint;
+
+    private static string Article(string word) => ("aeiouAEIOU".Contains(word[0]) ? "an " : "a ") + word;
 
     private static string Describe(WindowInfo w) => $"{w.HandleHex} {w.ProcessName} '{WindowFormat.Truncate(w.Title, 40)}'";
 

@@ -182,6 +182,57 @@ public class MutationTests
     }
 
     [Fact]
+    public void A_single_failure_among_several_is_reported_once_as_the_error_not_also_as_a_warning()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Refusing.Add(0x300);
+
+        var result = cli.Run("window", "move", "proc:code", "Mail", "--all");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("Moved", result.Stdout);
+        Assert.Contains("error: Window 0x300 cannot be moved", result.Stderr);
+        Assert.DoesNotContain("warning:", result.Stderr);
+    }
+
+    [Fact]
+    public void A_shell_failure_among_several_moves_writes_a_diagnostic_log()
+    {
+        var cli = new CliHarness();
+        cli.Shell.ShellFailing.Add(0x300);
+
+        var result = cli.Run("window", "move", "proc:code", "Mail", "--all", "--json");
+
+        Assert.Equal(ExitCodes.Error, result.ExitCode);
+        var json = result.Json();
+        Assert.Equal("shell_error", json.GetProperty("error").GetProperty("kind").GetString());
+        Assert.Equal(1, json.GetProperty("data").GetProperty("moved").GetArrayLength()); // 0x200 still moved
+        var path = json.GetProperty("meta").GetProperty("diagnosticLog").GetString()!;
+        Assert.StartsWith(cli.LogDirectory, path);
+        Assert.Contains("E_UNEXPECTED", File.ReadAllText(path));
+        Directory.Delete(cli.LogDirectory, recursive: true);
+
+        // A window that simply refuses is no bug: no log.
+        var refused = new CliHarness();
+        refused.Shell.Refusing.Add(0x300);
+        var plain = refused.Run("window", "move", "proc:code", "Mail", "--all", "--json");
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, plain.Json().GetProperty("meta").GetProperty("diagnosticLog").ValueKind);
+    }
+
+    [Fact]
+    public void Unpinning_the_app_of_a_window_pinned_on_its_own_is_refused_with_the_window_hint()
+    {
+        var cli = new CliHarness();
+
+        var result = cli.Run("window", "unpin", "0x400", "--app"); // Spotify is pinned as a window, not as an app
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("only the window is pinned", result.Stderr);
+        Assert.Contains("vd window unpin 0x400'", result.Stderr);
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    [Fact]
     public void Unpinning_only_the_window_of_an_app_pinned_window_is_refused_with_the_app_hint()
     {
         var cli = new CliHarness();

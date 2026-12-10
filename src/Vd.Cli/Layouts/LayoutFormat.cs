@@ -71,13 +71,16 @@ public static class LayoutFormat
     private static string IdList(IReadOnlyList<string> ids) =>
         ids.Count <= 4 ? string.Join(",", ids) : string.Join(",", ids.Take(3)) + $",… (+{ids.Count - 3})";
 
-    public static void WritePlan(IAnsiConsole console, string file, IReadOnlyList<ChangeView> changes, IReadOnlyList<NoteView> notes, int inPlace)
+    /// <param name="planId">Printed last, so it can be passed to 'layout apply --expect'.</param>
+    public static void WritePlan(IAnsiConsole console, string file, IReadOnlyList<ChangeView> changes, IReadOnlyList<NoteView> notes, int inPlace, string? planId = null)
     {
         console.MarkupLine(changes.Count == 0
             ? $"[green]{Markup.Escape(Path.GetFileName(file))} already matches:[/] nothing to change ({inPlace} in place)"
             : $"[bold]Changes ({changes.Count})[/] for {Markup.Escape(Path.GetFileName(file))}" + (inPlace > 0 ? $" [grey]({inPlace} already in place)[/]" : string.Empty));
         WriteChanges(console, changes);
         WriteNotes(console, notes);
+        if (planId is not null && changes.Count > 0)
+            console.MarkupLine($"[grey]Plan id: {planId}[/]");
     }
 
     public static void WriteChanges(IAnsiConsole console, IReadOnlyList<ChangeView> changes)

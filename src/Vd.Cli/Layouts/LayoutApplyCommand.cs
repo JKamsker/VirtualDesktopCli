@@ -14,13 +14,17 @@ public sealed class LayoutApplySettings : MutatingSettings
     [CommandOption("-y|--yes")]
     [Description("Apply without asking for confirmation")]
     public bool Yes { get; set; }
+
+    [CommandOption("--expect <PLANID>")]
+    [Description("Plan id from 'vd layout plan': refuse if the layout now plans anything else")]
+    public string? Expect { get; set; }
 }
 
 /// <summary>
 /// Plans the layout, asks, then makes the changes: desktops, Terminal titles, tabs, windows. Every change is
 /// journaled before it is made, so <c>layout rollback</c> can undo the run, even a partial one.
 /// </summary>
-public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor executor, CliRuntime runtime, ConfirmationGuard guard)
+public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor executor, LayoutLock layoutLock, CliRuntime runtime, ConfirmationGuard guard)
     : Command<LayoutApplySettings>
 {
     public sealed record Result(
@@ -31,22 +35,34 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
         IReadOnlyList<ChangeView> Changes,
         IReadOnlyList<NoteView> Notes,
         int InPlace,
-        IReadOnlyList<FailedChangeView> Failed);
+        IReadOnlyList<FailedChangeView> Failed,
+        string PlanId);
 
     public override int Execute(CommandContext context, LayoutApplySettings settings, CancellationToken cancellationToken)
     {
+        // Held from planning to the last change, so a second apply or a rollback cannot plan against half of this one.
+        using var held = settings.DryRun ? null : layoutLock.Acquire("vd layout apply");
+
         var plan = planner.Plan(LayoutParser.Load(settings.File));
         var changes = LayoutFormat.Views(plan);
         var notes = plan.Notes.Select(NoteView.From).ToList();
         var file = Markup.Escape(Path.GetFileName(settings.File));
 
+        // Apply plans again against the state of now; --expect makes sure that is still the plan that was reviewed.
+        if (settings.Expect is { } expected && !expected.Trim().Equals(plan.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            throw CliException.Conflict(
+                $"The layout now plans different changes (plan {plan.Id}) than the reviewed plan {expected.Trim()}, so nothing was applied.",
+                $"Something changed since 'vd layout plan'. Run 'vd layout plan {settings.File}' again, check the changes, and apply with its new plan id.");
+        }
+
         if (settings.DryRun || changes.Count == 0)
         {
-            runtime.Emit(new Result("layout.apply", settings.DryRun, settings.File, null, changes, notes, plan.InPlace, []), console =>
+            runtime.Emit(new Result("layout.apply", settings.DryRun, settings.File, null, changes, notes, plan.InPlace, [], plan.Id), console =>
             {
                 if (settings.DryRun && changes.Count > 0)
                     console.MarkupLine("[grey]dry run:[/] nothing was changed.");
-                LayoutFormat.WritePlan(console, settings.File, changes, notes, plan.InPlace);
+                LayoutFormat.WritePlan(console, settings.File, changes, notes, plan.InPlace, plan.Id);
             });
             return ExitCodes.Success;
         }
@@ -54,12 +70,12 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
         // The question needs the plan in front of it; with --yes the outcome lists the changes instead.
         var showPlan = !settings.Yes && !runtime.IsJson && !runtime.Quiet;
         if (showPlan)
-            LayoutFormat.WritePlan(runtime.Out, settings.File, changes, notes, plan.InPlace);
+            LayoutFormat.WritePlan(runtime.Out, settings.File, changes, notes, plan.InPlace, plan.Id);
         guard.Authorize(settings.Yes, changes.Count == 1 ? "Apply 1 change?" : $"Apply {changes.Count} changes?");
 
         var outcome = executor.Apply(plan);
         var failed = outcome.Failed.Select(f => new FailedChangeView(f.Change, f.Error.Message)).ToList();
-        var result = new Result("layout.apply", false, settings.File, outcome.Journal.Id, outcome.Changes, notes, plan.InPlace, failed);
+        var result = new Result("layout.apply", false, settings.File, outcome.Journal.Id, outcome.Changes, notes, plan.InPlace, failed, plan.Id);
 
         var done = outcome.Changes.Count(c => c.Status == LayoutJournalStep.DoneStatus);
         var summary = $"Applied {done} of {changes.Count} changes from {file}. Undo with 'vd layout rollback' (journal {outcome.Journal.Id}).";
@@ -71,10 +87,15 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
             return ExitCodes.Success;
         }
 
-        foreach (var (change, error) in outcome.Failed)
-            runtime.Warn($"Change {change.Number} ({change.Text}) failed: {error.Message}");
+        // A single failure is the error itself; repeating it as a warning would only say it twice.
+        if (failed.Count > 1)
+        {
+            foreach (var (change, error) in outcome.Failed)
+                runtime.Warn($"Change {change.Number} ({change.Text}) failed: {error.Message}");
+        }
+
         return runtime.DonePartially(result, LayoutFormat.Block(summary, details), CliException.Partial(
             outcome.Failed.Select(f => f.Error).ToList(),
-            $"{failed.Count} of {changes.Count} changes failed; the others were made. Run 'vd layout rollback' to undo them."));
+            $"{failed.Count} of {changes.Count} changes failed; the others were made. Run 'vd layout rollback {outcome.Journal.Id}' to undo them."));
     }
 }

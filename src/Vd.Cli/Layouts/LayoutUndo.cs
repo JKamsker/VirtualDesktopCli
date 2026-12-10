@@ -1,5 +1,4 @@
 using Vd.Cli.Common;
-using Vd.Cli.Desktops;
 using Vd.Cli.Shell;
 using Vd.Cli.Tabs;
 using Vd.Cli.Tabs.Terminal;
@@ -9,26 +8,32 @@ namespace Vd.Cli.Layouts;
 
 /// <summary>JSON shape of one undo action.</summary>
 /// <param name="Step">1-based number of the journal step (the change number of the apply).</param>
-/// <param name="Outcome">undone, would-undo (dry run), in-place (nothing to undo), skipped or failed.</param>
+/// <param name="Outcome">
+/// undone, would-undo (dry run), in-place (nothing to undo), skipped (can never be undone: the item is gone or was
+/// changed since), blocked (not now: a later rollback of the same journal tries again) or failed.
+/// </param>
 public sealed record UndoView(int Step, string Kind, string Text, string Outcome, string? Reason);
 
 /// <summary>
 /// Inverts a journal in reverse order: windows back to their desktops, tabs back into their browser windows,
 /// Terminal titles back, desktop order and names back, and desktops the layout created removed if empty.
-/// Every undo first checks the live state, so steps that never happened, or were undone already, are left alone.
+/// Every undo first checks the live state: steps that never happened, were undone already, or whose item is no
+/// longer the one the apply moved (a reused handle or tab id) or was moved again since, are left alone.
 /// </summary>
-public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal, TabMover mover, CliRuntime runtime)
+public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal, TabMover mover, SystemBoot boot, CliRuntime runtime)
 {
     public const string Undone = "undone";
     public const string WouldUndo = "would-undo";
     public const string InPlace = "in-place";
     public const string Skipped = "skipped";
+    public const string Blocked = "blocked";
     public const string Failed = "failed";
 
-    public IReadOnlyList<UndoView> Run(LayoutJournalRecord record, bool dryRun)
+    /// <param name="force">Also take back items that were moved again after the apply.</param>
+    public IReadOnlyList<UndoView> Run(LayoutJournalRecord record, bool dryRun, bool force = false)
     {
         var views = new List<UndoView>();
-        var state = new State(dryRun);
+        var state = new State(dryRun, force, record.Id, boot.IsBeforeBoot(record.Time));
         var origin = shell.CurrentDesktopId();
         try
         {
@@ -72,16 +77,33 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
         var window = shell.DescribeWindow(handle);
         if (window is null)
             return (text, Skipped, "The window was closed.");
-        if (step.Process is not null && !window.ProcessName.Equals(step.Process, StringComparison.OrdinalIgnoreCase))
-            return (text, Skipped, $"The handle now belongs to another window ({window.ProcessName}).");
+        if (!SameWindow(step, window))
+            return (text, Skipped, $"It is no longer the same window: the handle belongs to {window.ProcessName} '{Short(window.Title)}' now.");
         if (window.IsOnAllDesktops)
             return (text, Skipped, "The window is shown on all desktops now.");
-        if (state.DesktopOf(window) == from)
+
+        var now = state.DesktopOf(window);
+        if (now == from)
             return (text, InPlace, null);
         if (desktops.All(d => d.Id != from))
             return (text, Skipped, "Its desktop was removed.");
+        if (!state.Force && step.ToDesktopId is { } to && now is { } current && current != to)
+            return (text, Skipped, $"It was moved since the apply (it is on desktop {Label(desktops, current)} now). Pass --force to move it back anyway.");
 
         return Act(state, text, () => shell.MoveWindow(handle, from), () => state.Moved[handle] = from);
+    }
+
+    /// <summary>
+    /// A handle is reused once its window closes, most often after a restart. The process must match, and so
+    /// must the process id or, for journals without one, the title.
+    /// </summary>
+    private static bool SameWindow(LayoutJournalStep step, WindowInfo window)
+    {
+        if (step.Process is not null && !window.ProcessName.Equals(step.Process, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (step.ProcessId is { } pid)
+            return window.ProcessId == pid;
+        return step.Title is null || window.Title == step.Title;
     }
 
     private IEnumerable<(string, string, string?)> UndoTabs(LayoutJournalStep step, State state)
@@ -94,31 +116,59 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
 
         foreach (var group in recorded.GroupBy(t => t.WindowId))
         {
-            var ids = group.Select(t => t.TabId).ToHashSet();
+            var byId = group.ToDictionary(t => t.TabId);
             var idText = string.Join(",", group.Select(t => $"{app}:{t.TabId}"));
 
             // Tabs move one by one, so read the browsers fresh for every group.
             var snapshot = catalog.Load(app);
             var session = snapshot.Browsers
-                .Where(s => s.Tabs.Windows.Any(w => w.Tabs.Any(t => ids.Contains(t.Id))))
+                .Where(s => s.Tabs.Windows.Any(w => w.Tabs.Any(t => byId.ContainsKey(t.Id))))
                 .OrderByDescending(s => s.Tabs.Windows.Any(w => w.Id == group.Key))
                 .FirstOrDefault();
             var text = $"move tabs {idText} back into their {TabApps.DisplayName(app)} window";
             if (session is null)
             {
-                yield return (text, Skipped, snapshot.Unconnected.Contains(app)
-                    ? $"{TabApps.DisplayName(app)} is not connected. Run 'vd setup {app}', then roll back again."
+                yield return snapshot.Unconnected.Contains(app)
+                    ? (text, Blocked, $"{TabApps.DisplayName(app)} is not connected. Run 'vd setup {app}', then 'vd layout rollback {state.JournalId}'.")
+                    : (text, Skipped, "The tabs were closed.");
+                continue;
+            }
+
+            // The same browser session (its vd host still runs, no restart since) keeps its tab ids. After a browser
+            // restart the ids start over, so a tab only counts as the one vd moved if it still shows that page.
+            var sameSession = !state.Rebooted && step.Session is { } host && session.Connection.Info.HostProcessId == host;
+            var withId = snapshot.Tabs.Where(t => t.Connection == session.Connection && t.TabId is { } id && byId.ContainsKey(id)).ToList();
+            var found = withId.Where(t => sameSession || SamePage(byId[t.TabId!.Value], t)).ToList();
+            var notes = new List<string>();
+            if (withId.Count > found.Count)
+                notes.Add($"{Count(withId.Count - found.Count)} no longer the same (the browser restarted, and the ids belong to other pages now)");
+            if (byId.Count > withId.Count)
+                notes.Add($"{Count(byId.Count - withId.Count)} closed");
+
+            if (found.Count == 0)
+            {
+                yield return (text, Skipped, withId.Count > 0
+                    ? "They are no longer the same tabs: the browser restarted, and these ids belong to other pages now."
                     : "The tabs were closed.");
                 continue;
             }
 
-            var found = snapshot.Tabs.Where(t => t.Connection == session.Connection && t.TabId is { } id && ids.Contains(id)).ToList();
-            var missing = ids.Count - found.Count;
-            var note = missing > 0 ? $"{missing} of the tabs were closed." : null;
             var away = found.Where(t => t.BrowserWindowId != group.Key && !state.TabsBack.Contains((app, t.TabId!.Value))).ToList();
+
+            // Only take back what is still where the apply put it; a tab the user (or a later apply) moved on stays.
+            var movedOn = state.Force || step.ToWindowId is not { } target ? [] : away.Where(t => t.BrowserWindowId != target).ToList();
+            if (movedOn.Count > 0)
+            {
+                away = away.Except(movedOn).ToList();
+                notes.Add($"{Count(movedOn.Count)} moved since the apply and stay (--force takes them back too)");
+            }
+
+            var note = notes.Count > 0 ? string.Join("; ", notes) + "." : null;
             if (away.Count == 0)
             {
-                yield return (text, found.Count == 0 ? Skipped : InPlace, found.Count == 0 ? "The tabs were closed." : note);
+                yield return movedOn.Count > 0
+                    ? (text, Skipped, $"They were moved since the apply. Pass --force to move them back anyway.")
+                    : (text, InPlace, note);
                 continue;
             }
 
@@ -171,6 +221,11 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
         }
     }
 
+    private static bool SamePage(LayoutJournalTab recorded, TabInfo live) =>
+        (recorded.Url is not null && recorded.Url == live.Url) || recorded.Title == live.Title;
+
+    private static string Count(int tabs) => tabs == 1 ? "1 tab" : $"{tabs} tabs";
+
     /// <summary>The browser window a tab is in now. Connections are new objects on every load, so match by pipe.</summary>
     private int? BrowserWindowOf(string app, BrowserSession session, int tabId) => catalog.Load(app).Tabs
         .FirstOrDefault(t => t.TabId == tabId && t.Connection is { } c
@@ -187,10 +242,12 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
         var window = shell.DescribeWindow(handle);
         if (window is null)
             return (text, Skipped, "The window was closed.");
+        if (!SameWindow(step, window))
+            return (text, Skipped, $"It is no longer the same window: the handle belongs to {window.ProcessName} '{Short(window.Title)}' now.");
         if (window is { IsOnAllDesktops: false, DesktopId: { } desktop } && desktop != shell.CurrentDesktopId())
         {
-            return (text, Skipped,
-                $"{TabInfo.PartialReason}, and it is on desktop {window.DesktopNumber}. Switch there, then run this rollback again.");
+            return (text, Blocked,
+                $"{TabInfo.PartialReason}, and it is on desktop {window.DesktopNumber}. Switch there, then run 'vd layout rollback {state.JournalId}'.");
         }
 
         var tabs = terminal.GetTabs(handle);
@@ -247,26 +304,46 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
     private (string, string, string?) UndoCreate(LayoutJournalStep step, State state)
     {
         var text = $"remove desktop '{step.NewName}' that the layout created";
-        if (step.DesktopId is not { } id)
+        var desktops = shell.GetDesktops();
+        var id = step.DesktopId;
+
+        // vd stopped between creating the desktop and recording its id: it can only be the one desktop of that name.
+        if (id is null && step.Status == LayoutJournalStep.PendingStatus && step.NewName is { } name)
+        {
+            var named = desktops.Where(d => d.Name == name).ToList();
+            if (named.Count != 1)
+            {
+                return (text, Skipped, named.Count == 0
+                    ? "The desktop was never created."
+                    : $"vd stopped while creating it, and {named.Count} desktops are called '{name}', so it cannot tell which one it made.");
+            }
+
+            id = named[0].Id;
+        }
+
+        if (id is not { } desktopId)
             return (text, Skipped, "The desktop was never created.");
 
-        var desktops = shell.GetDesktops();
         var order = state.Order(shell);
-        var index = order.IndexOf(id);
+        var index = order.IndexOf(desktopId);
         if (index < 0)
             return (text, InPlace, "It is gone already.");
         if (order.Count < 2)
             return (text, Skipped, "It is the only desktop.");
 
         var windows = shell.GetWindows()
-            .Where(w => !w.IsOnAllDesktops && state.DesktopOf(w) == id && !state.Emptied.Contains(w.Handle))
+            .Where(w => !w.IsOnAllDesktops && state.DesktopOf(w) == desktopId && !state.Emptied.Contains(w.Handle))
             .ToList();
         if (windows.Count > 0)
-            return (text, Skipped, $"It is kept: {(windows.Count == 1 ? "1 window is" : $"{windows.Count} windows are")} still on it.");
+        {
+            return (text, Blocked,
+                $"It is kept for now: {(windows.Count == 1 ? "1 window is" : $"{windows.Count} windows are")} still on it. "
+                + $"Move {(windows.Count == 1 ? "it" : "them")} off, then run 'vd layout rollback {state.JournalId}' to remove it.");
+        }
 
         var fallback = order[index == 0 ? 1 : index - 1];
-        text = $"remove desktop {Label(desktops, id)} that the layout created";
-        return Act(state, text, () => shell.RemoveDesktop(id, fallback), () => order.RemoveAt(index));
+        text = $"remove desktop {Label(desktops, desktopId)} that the layout created";
+        return Act(state, text, () => shell.RemoveDesktop(desktopId, fallback), () => order.RemoveAt(index));
     }
 
     /// <summary>Does the undo (or, in a dry run, only records its effect) and reports the outcome.</summary>
@@ -300,11 +377,15 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
     /// What earlier undos changed. A real run re-reads the shell, but browser windows close a moment after their
     /// last tab leaves, so those are tracked either way; a dry run tracks every effect here.
     /// </summary>
-    private sealed class State(bool dryRun)
+    /// <param name="rebooted">Windows restarted since the apply: process ids and browser sessions are new.</param>
+    private sealed class State(bool dryRun, bool force, string journalId, bool rebooted)
     {
         private List<Guid>? _order;
 
         public bool DryRun { get; } = dryRun;
+        public bool Force { get; } = force;
+        public string JournalId { get; } = journalId;
+        public bool Rebooted { get; } = rebooted;
         public Dictionary<nint, Guid> Moved { get; } = [];
         public HashSet<nint> Emptied { get; } = [];
         public HashSet<(string App, int TabId)> TabsBack { get; } = [];

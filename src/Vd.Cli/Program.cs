@@ -47,7 +47,9 @@ public static class Program
         services.AddSingleton(runtime);
         services.AddSingleton(terminal);
         services.AddSingleton<ConfirmationGuard>();
-        services.AddSingleton(new DiagnosticLog());
+        services.AddSingleton(runtime.Log);
+        services.AddSingleton(new SystemBoot());
+        services.AddSingleton(new LayoutLock());
         services.AddSingleton<WindowPinning>();
         services.AddSingleton<TabCatalog>();
         services.AddSingleton<TabMover>();
@@ -200,12 +202,14 @@ public static class Program
             layout.AddCommand<LayoutApplyCommand>("apply").WithData("layout apply")
                 .WithDescription("Apply a layout file; every change is journaled first so it can be rolled back. Asks first")
                 .WithExample("layout", "apply", "work.vd.yaml", "--dry-run")
-                .WithExample("layout", "apply", "work.vd.yaml", "--yes");
+                .WithExample("layout", "apply", "work.vd.yaml", "--yes")
+                .WithExample("layout", "apply", "work.vd.yaml", "--expect", "3f9a1c07b2", "--yes", "--json");
 
             layout.AddCommand<LayoutRollbackCommand>("rollback").WithData("layout rollback")
                 .WithDescription("Undo the latest (or a given) layout apply. Asks first")
                 .WithExample("layout", "rollback", "--dry-run")
-                .WithExample("layout", "rollback", "20261210-101500", "--yes");
+                .WithExample("layout", "rollback", "20261210-101500", "--yes")
+                .WithExample("layout", "rollback", "20261210-101500", "--force", "--yes");
 
             layout.AddCommand<LayoutSaveCommand>("save").WithData("layout save")
                 .WithDescription("Write the current desktops, windows and tabs as a layout file")

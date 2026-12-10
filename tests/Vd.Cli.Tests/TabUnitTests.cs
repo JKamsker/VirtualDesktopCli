@@ -133,9 +133,16 @@ public class TabUnitTests
     public void Native_host_is_recognized_from_browser_arguments_only()
     {
         Assert.True(NativeHost.IsInvocation(["chrome-extension://pnhelfhijkfnpojlfgdmchjpcamdccpg/", "--parent-window=0"]));
+        Assert.True(NativeHost.IsInvocation(["chrome-extension://pnhelfhijkfnpojlfgdmchjpcamdccpg/"]));
         Assert.True(NativeHost.IsInvocation([@"C:\x\firefox.json", "vd-tabs@jkamsker.github.io"]));
         Assert.False(NativeHost.IsInvocation(["tab", "list"]));
         Assert.False(NativeHost.IsInvocation([]));
+
+        // Host mode takes over stdin, so a normal command that merely mentions the add-on id must not enter it.
+        Assert.False(NativeHost.IsInvocation(["tab", "list", "vd-tabs@jkamsker.github.io"]));
+        Assert.False(NativeHost.IsInvocation(["vd-tabs@jkamsker.github.io"]));
+        Assert.False(NativeHost.IsInvocation(["tab", "vd-tabs@jkamsker.github.io"]));
+        Assert.False(NativeHost.IsInvocation(["chrome-extension://pnhelfhijkfnpojlfgdmchjpcamdccpg/", "list"]));
     }
 
     /// <summary>

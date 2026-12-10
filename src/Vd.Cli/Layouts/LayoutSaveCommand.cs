@@ -22,7 +22,8 @@ public sealed class LayoutSaveSettings : GlobalSettings
 public sealed class LayoutSaveCommand(IVirtualDesktopShell shell, TabCatalog catalog, LayoutPlanner planner, CliRuntime runtime)
     : Command<LayoutSaveSettings>
 {
-    public sealed record Result(string Action, string File, int Desktops, int Windows, int Tabs, IReadOnlyList<NoteView> Notes);
+    /// <param name="Unsaved">Windows and tabs left out because they have no stable identity.</param>
+    public sealed record Result(string Action, string File, int Desktops, int Windows, int Tabs, IReadOnlyList<NoteView> Notes, int Unsaved);
 
     public override int Execute(CommandContext context, LayoutSaveSettings settings, CancellationToken cancellationToken)
     {
@@ -32,6 +33,21 @@ public sealed class LayoutSaveCommand(IVirtualDesktopShell shell, TabCatalog cat
 
         var export = LayoutExporter.Build(shell, catalog.Load());
         var text = LayoutExporter.Serialize(export, LayoutParser.IsJson(path), DateTimeOffset.Now);
+
+        // Checked before anything is written: a file vd cannot read back is worse than none, and must not
+        // replace a good one. Planning it right now has to come out empty, too.
+        LayoutPlan check;
+        try
+        {
+            check = planner.Plan(LayoutParser.Parse(text, path, LayoutParser.IsJson(path)));
+        }
+        catch (CliException ex) when (ex.Kind is "usage" or "not_found")
+        {
+            throw new CliException("internal", ExitCodes.Error,
+                $"vd built a layout it cannot read back, so it did not write {path}: {ex.Message}",
+                "This is a bug in vd; please report it, with the names of your desktops.");
+        }
+
         try
         {
             if (Path.GetDirectoryName(Path.GetFullPath(path)) is { } folder)
@@ -43,8 +59,6 @@ public sealed class LayoutSaveCommand(IVirtualDesktopShell shell, TabCatalog cat
             throw CliException.Conflict($"Cannot write {path}: {ex.Message}", "Choose a folder you can write to.");
         }
 
-        // The saved file must describe this state exactly: planning it now has to come out empty.
-        var check = planner.Plan(LayoutParser.Load(path));
         if (check.Changes.Count > 0)
         {
             runtime.Warn($"Applying {path} right now would still make {check.Changes.Count} change(s), e.g. "
@@ -52,7 +66,7 @@ public sealed class LayoutSaveCommand(IVirtualDesktopShell shell, TabCatalog cat
         }
 
         var notes = export.Notes.Select(NoteView.From).ToList();
-        var result = new Result("layout.save", Path.GetFullPath(path), export.Desktops.Count, export.Windows, export.Tabs, notes);
+        var result = new Result("layout.save", Path.GetFullPath(path), export.Desktops.Count, export.Windows, export.Tabs, notes, export.Unsaved.Count);
         runtime.Done(result, LayoutFormat.Block(
             $"Saved {export.Desktops.Count} desktops, {export.Windows} window rules and {export.Tabs} tab rules to {Markup.Escape(path)}",
             LayoutFormat.NoteLines(notes)));

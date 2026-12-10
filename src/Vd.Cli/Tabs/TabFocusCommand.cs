@@ -21,7 +21,11 @@ public sealed class TabFocusCommand(IVirtualDesktopShell shell, TabCatalog catal
 
     public override int Execute(CommandContext context, TabFocusSettings settings, CancellationToken cancellationToken)
     {
-        var tab = TabSelector.ResolveTargets(settings.Tab, catalog.Load(), shell.GetForegroundWindow(), allowMany: false)[0];
+        var snapshot = catalog.Load();
+        if (TabSelector.HiddenTerminalTab(settings.Tab, snapshot) is { } hidden)
+            return FocusHidden(settings, hidden.Window, hidden.Index);
+
+        var tab = TabSelector.ResolveTargets(settings.Tab, snapshot, shell.GetForegroundWindow(), allowMany: false)[0];
 
         var current = shell.GetDesktops().First(d => d.IsCurrent);
         var switching = tab.Window is { DesktopId: { } desktopId, IsOnAllDesktops: false } && desktopId != current.Id;
@@ -49,6 +53,44 @@ public sealed class TabFocusCommand(IVirtualDesktopShell shell, TabCatalog catal
             shell.FocusWindow(window.Handle);
 
         runtime.Done(new Result("tab.focus", false, TabView.From(tab), switching), $"Focused {TabFormat.Label(tab)}{where}");
+        return ExitCodes.Success;
+    }
+
+    /// <summary>
+    /// terminal:0x1A2B:2 of a window on another desktop: Terminal shows its tabs only once the window is on the
+    /// current desktop, so switch there first, then select the tab by position.
+    /// </summary>
+    private int FocusHidden(TabFocusSettings settings, WindowInfo window, int index)
+    {
+        var id = TabCatalog.TerminalId(window, index);
+        var desktop = WindowFormat.DesktopColumn(window);
+        // Its title is unknown until Terminal shows the tabs (the window title is the selected tab's).
+        var placeholder = new TabInfo(id, TabApps.Terminal, index, string.Empty, null, false, false, null, window);
+
+        if (settings.DryRun)
+        {
+            runtime.Done(new Result("tab.focus", true, TabView.From(placeholder), true),
+                $"[grey]dry run:[/] would switch to desktop {desktop} and select tab {index + 1} of Terminal window {window.HandleHex}");
+            return ExitCodes.Success;
+        }
+
+        shell.SwitchToDesktop(window.DesktopId!.Value, animate: true);
+        var tabs = terminal.GetTabs(window.Handle);
+        if (index >= Math.Max(tabs.Count, 1))
+        {
+            throw CliException.NotFound(
+                $"Terminal window {window.HandleHex} has {Math.Max(tabs.Count, 1)} tab(s), so there is no tab {index + 1}. vd switched to desktop {desktop}.",
+                $"Run 'vd tab list --app terminal' to see its tabs now.");
+        }
+
+        if (tabs.Count > 0)
+            terminal.Select(window.Handle, index);
+        shell.FocusWindow(window.Handle);
+
+        var tab = tabs.Count > 0
+            ? new TabInfo(id, TabApps.Terminal, index, tabs[index].Title, null, true, false, null, window)
+            : placeholder with { Title = window.Title, Active = true };
+        runtime.Done(new Result("tab.focus", false, TabView.From(tab), true), $"Focused {TabFormat.Label(tab)} on desktop {desktop}");
         return ExitCodes.Success;
     }
 }

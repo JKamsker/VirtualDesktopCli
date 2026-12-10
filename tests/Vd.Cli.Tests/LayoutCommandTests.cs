@@ -320,7 +320,7 @@ public sealed class LayoutCommandTests : IDisposable
     }
 
     [Fact]
-    public void Rollback_keeps_a_created_desktop_that_is_not_empty()
+    public void Rollback_keeps_a_created_desktop_that_is_not_empty_and_removes_it_on_a_later_rollback()
     {
         var (cli, _) = Scene();
         Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
@@ -330,8 +330,18 @@ public sealed class LayoutCommandTests : IDisposable
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["Desktop 1", "Work", "Mail", "Orion"], cli.Shell.GetDesktops().Select(d => d.DisplayName));
-        Assert.Contains("It is kept: 1 window is still on it.", result.Stdout);
+        Assert.Contains("It is kept for now: 1 window is still on it.", result.Stdout);
+        Assert.Contains("vd layout rollback 20261210-000001", result.Stdout);
         Assert.DoesNotContain(cli.Timeline, c => c.StartsWith("shell: remove", StringComparison.Ordinal));
+        Assert.Null(cli.Journal.List()[0].RolledBackAt); // not done yet
+
+        // Once the window is gone, a plain rollback picks the same journal and finishes it.
+        cli.Shell.RemoveWindow(0x700);
+        var again = cli.Run("layout", "rollback", "--yes", "--json");
+        Assert.Equal(0, again.ExitCode);
+        Assert.Equal("20261210-000001", again.Json().GetProperty("data").GetProperty("journal").GetString());
+        Assert.Equal(["Desktop 1", "Work", "Mail"], cli.Shell.GetDesktops().Select(d => d.DisplayName));
+        Assert.NotNull(cli.Journal.List()[0].RolledBackAt);
     }
 
     [Fact]
@@ -588,7 +598,8 @@ public sealed class LayoutCommandTests : IDisposable
         var text = File.ReadAllText(path);
         Assert.Contains("proc:olk", text);
         Assert.Contains("proc:Code", text);
-        Assert.Contains("url:https://github.com/x/orion/pull/89", text);
+        Assert.Contains("url=https://github.com/x/orion/pull/89", text);
+        Assert.Contains(FakeShell.Id(1).ToString(), text); // the unnamed desktop is claimed by id
         Assert.DoesNotContain("Spotify", text);
         Assert.DoesNotContain("msedge", text); // connected browsers are placed by their tabs
 
@@ -597,21 +608,101 @@ public sealed class LayoutCommandTests : IDisposable
         Assert.Empty(cli.Timeline);
     }
 
+    /// <summary>Every window and tab rule of a layout file.</summary>
+    private static List<string> Rules(string path) => Vd.Cli.Layouts.LayoutParser.Load(path).Desktops
+        .SelectMany(d => d.Windows.Select(w => w.Match).Concat(d.Tabs.Select(t => t.Match)))
+        .ToList();
+
     [Fact]
-    public void Save_uses_titles_or_handles_when_an_app_spreads_over_desktops()
+    public void Save_strips_app_suffixes_and_leaves_out_windows_without_a_lasting_title()
     {
         var cli = new CliHarness();
         cli.Shell.AddWindow(0x800, "main.cs", "Code", 3); // a second Code window, on Mail, whose title is part of another's
         var path = Path.Combine(_folder, "spread.vd.yaml");
 
-        Assert.Equal(0, cli.Run("layout", "save", path).ExitCode);
+        var save = cli.Run("layout", "save", path, "--json");
 
-        var text = File.ReadAllText(path);
-        Assert.DoesNotContain("proc:Code", text);
-        Assert.Contains("title:notes.md - Visual Studio Code", text);
-        Assert.Contains("title:main.cs - Visual Studio Code", text);
-        Assert.Contains("0x800", text); // "title:main.cs" would match the Work window too
+        Assert.Equal(0, save.ExitCode);
+        var rules = Rules(path);
+        Assert.DoesNotContain("proc:Code", rules);
+        Assert.Contains("title:notes.md", rules);
+        Assert.Contains("title:main.cs - Visual Studio Code", rules); // "title:main.cs" would match 0x800 too
+        Assert.DoesNotContain(rules, r => r.StartsWith("0x", StringComparison.Ordinal)); // never a handle
+        Assert.Equal(1, save.Json().GetProperty("data").GetProperty("unsaved").GetInt32());
+        Assert.Contains("#   window 0x800 Code 'main.cs'", File.ReadAllText(path)); // named in the header instead
         Assert.Equal(0, cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("changes").GetArrayLength());
+    }
+
+    [Fact]
+    public void Save_writes_no_volatile_rules_and_planning_the_file_is_still_a_no_op()
+    {
+        var (cli, edge) = Scene();
+        edge.AddWindow(3, 0x5003, 3,
+            (31, "vd - Search", "https://www.bing.com/search?q=vd&cvid=0123456789ABCDEF&form=QBLH"),
+            (32, "New tab", "edge://newtab/"));
+        cli.Shell.AddWindow(0x810, "⠋ fix the bug - Claude", "claude", 2);     // spinner glyph in front
+        cli.Shell.AddWindow(0x811, "✳ refactor session", "claude", 3);
+        cli.Shell.AddWindow(0x820, "Reading List — Mozilla Firefox", "firefox", 1); // title of its active tab
+        cli.Shell.AddWindow(0x821, "Inbox — Mozilla Firefox", "firefox", 2);
+        cli.Shell.AddWindow(0x6002, "PowerShell", "WindowsTerminal", 2);            // title follows the selected tab
+        cli.Shell.AddWindow(0x830, "Downloads – File Explorer", "explorer", 1);
+        cli.Shell.AddWindow(0x831, "Invoices – File Explorer", "explorer", 3);
+        var path = Path.Combine(_folder, "volatile.vd.yaml");
+
+        var save = cli.Run("layout", "save", path, "--json");
+
+        Assert.Equal(0, save.ExitCode);
+        var rules = Rules(path);
+        Assert.Contains("title:fix the bug - Claude", rules);
+        Assert.Contains("title:refactor session", rules);
+        Assert.Contains("title:Downloads", rules);
+        Assert.Contains("title:Invoices", rules);
+        Assert.Contains("url:https://www.bing.com/search", rules); // without the tracking query, still only this tab
+        Assert.Contains("url=https://github.com/x/orion/pull/89", rules);
+        Assert.DoesNotContain(rules, r => r.Contains("newtab", StringComparison.Ordinal));
+        Assert.DoesNotContain(rules, r => r.Contains("Firefox", StringComparison.Ordinal) || r.Contains("PowerShell", StringComparison.Ordinal));
+        Assert.DoesNotContain(rules, r => r.StartsWith("0x", StringComparison.Ordinal) || r.StartsWith("edge:", StringComparison.Ordinal));
+        Assert.DoesNotContain(rules, r => r.Contains('⠋') || r.Contains('✳'));
+
+        var data = save.Json().GetProperty("data");
+        Assert.Equal(4, data.GetProperty("unsaved").GetInt32()); // two Firefox and two Terminal windows
+        Assert.Contains(data.GetProperty("notes").EnumerateArray(), n => n.GetProperty("message").GetString()!.StartsWith("Not saved: 4", StringComparison.Ordinal));
+        Assert.Equal(0, cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("changes").GetArrayLength());
+    }
+
+    [Fact]
+    public void Save_quotes_and_disambiguates_desktop_names_so_the_file_reads_back()
+    {
+        var cli = new CliHarness();
+        cli.Shell.RenameDesktop(FakeShell.Id(1), "null");
+        cli.Shell.RenameDesktop(FakeShell.Id(3), "Work"); // two desktops called Work
+        var path = Path.Combine(_folder, "names.vd.yaml");
+
+        var save = cli.Run("layout", "save", path);
+
+        Assert.Equal(0, save.ExitCode);
+        var file = Vd.Cli.Layouts.LayoutParser.Load(path);
+        Assert.Equal(["null", "Work", "Work"], file.Desktops.Select(d => d.Name));
+        Assert.Equal([FakeShell.Id(2).ToString(), FakeShell.Id(3).ToString()], file.Desktops.Skip(1).Select(d => d.From));
+        Assert.Equal(0, cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("changes").GetArrayLength());
+    }
+
+    [Fact]
+    public void Unnamed_desktops_match_by_id_not_by_their_generated_name_and_case_never_causes_a_rename()
+    {
+        var cli = new CliHarness();
+
+        // "Desktop 1" is only the position of an unnamed desktop: a new desktop of that name is created.
+        var byName = cli.Run("layout", "plan", Write("desktops:\n  - name: Desktop 1\n"), "--json").Json().GetProperty("data");
+        Assert.Equal(["desktop.create"], Kinds(byName));
+
+        // Claimed by id it is found wherever it is, and stays unnamed.
+        cli.Shell.MoveDesktop(FakeShell.Id(1), 2);
+        var byId = cli.Run("layout", "plan", Write($"desktops:\n  - name: Desktop 1\n    from: {FakeShell.Id(1)}\n"), "--json").Json().GetProperty("data");
+        Assert.Equal(0, byId.GetProperty("changes").GetArrayLength());
+
+        var otherCase = cli.Run("layout", "plan", Write("desktops:\n  - name: work\n  - name: MAIL\n"), "--json").Json().GetProperty("data");
+        Assert.Equal(0, otherCase.GetProperty("changes").GetArrayLength());
     }
 
     [Fact]
@@ -680,5 +771,299 @@ public sealed class LayoutCommandTests : IDisposable
         Assert.Equal(0x200, records[0].Steps[0].Window);
         Assert.Equal(FakeShell.Id(2), records[0].Steps[0].FromDesktopId);
         Assert.Equal(20, Directory.GetFiles(folder, "*.json").Length);
+    }
+
+    [Fact]
+    public void The_file_journal_reserves_each_id_so_two_applies_in_one_second_never_share_one()
+    {
+        var journal = new Vd.Cli.Layouts.FileLayoutJournal(Path.Combine(_folder, "journal"));
+        var time = new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero);
+
+        var first = journal.NewId(time);
+        var second = journal.NewId(time);
+
+        Assert.NotEqual(first, second);
+        Assert.True(File.Exists(Path.Combine(journal.Directory, first + ".json")));
+        Assert.Empty(journal.List()); // a reserved id is not a journal yet
+    }
+
+    [Fact]
+    public void A_rollback_that_has_to_wait_for_a_browser_keeps_its_journal_first_in_line()
+    {
+        var (cli, edge) = Scene();
+        var before = BrowserWindows(edge);
+        Assert.Equal(0, cli.Run("layout", "apply", Write("desktops:\n  - name: Mail\n    windows:\n      - title:notes.md\n", "older.vd.yaml"), "--yes").ExitCode);
+        Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
+        cli.Bridge.Browsers.Clear(); // Edge still runs, but its extension is not connected right now
+
+        var first = cli.Run("layout", "rollback", "--yes", "--json");
+
+        Assert.Equal(0, first.ExitCode);
+        var data = first.Json().GetProperty("data");
+        Assert.Equal("20261210-000002", data.GetProperty("journal").GetString());
+        var blocked = data.GetProperty("blocked").EnumerateArray().ToList();
+        Assert.Contains(blocked, b => b.GetProperty("kind").GetString() == "tab.move");
+        Assert.All(blocked, b => Assert.Contains("vd layout rollback 20261210-000002", b.GetProperty("reason").GetString()));
+        Assert.Contains("cannot be undone yet", first.Json().GetProperty("meta").GetProperty("warnings")[0].GetString());
+        Assert.Null(cli.Journal.Get("20261210-000002").RolledBackAt);
+        Assert.Equal(FakeShell.Id(3), DesktopOf(cli, 0x300)); // the older, unrelated apply is untouched
+
+        // Connected again, a plain rollback retries the same journal, not the older one.
+        cli.Bridge.Browsers.Add(edge);
+        var second = cli.Run("layout", "rollback", "--yes", "--json");
+
+        Assert.Equal(0, second.ExitCode);
+        Assert.Equal("20261210-000002", second.Json().GetProperty("data").GetProperty("journal").GetString());
+        Assert.Equal(before[1].Order(), BrowserWindows(edge)[1].Order());
+        Assert.Equal(3, cli.Shell.GetDesktops().Count);
+        Assert.NotNull(cli.Journal.Get("20261210-000002").RolledBackAt);
+        Assert.Null(cli.Journal.Get("20261210-000001").RolledBackAt);
+        Assert.Equal(FakeShell.Id(3), DesktopOf(cli, 0x300));
+    }
+
+    [Fact]
+    public void Rollback_leaves_a_window_alone_whose_handle_now_belongs_to_another_window()
+    {
+        var (cli, _) = Scene();
+        Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
+        Assert.Equal(10, cli.Journal.List()[0].Steps.Single(s => s.Window == 0x100).ProcessId);
+        cli.Shell.RemoveWindow(0x100);
+        cli.Shell.AddWindow(0x100, "Inbox - Outlook", "olk", 1); // a new Outlook process got the same handle
+
+        var result = cli.Run("layout", "rollback", "--yes", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains(result.Json().GetProperty("data").GetProperty("skipped").EnumerateArray(),
+            s => s.GetProperty("reason").GetString()!.Contains("no longer the same window"));
+        Assert.Equal(FakeShell.Id(1), DesktopOf(cli, 0x100));
+    }
+
+    [Fact]
+    public void After_a_restart_rollback_warns_and_only_takes_back_tabs_that_still_show_their_page()
+    {
+        var (cli, edge) = Scene();
+        Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
+        var journal = cli.Journal.List()[0];
+        Assert.Equal(cli.Boot.Time, journal.BootTime);
+        Assert.Equal(4242, journal.Steps.Single(s => s.Kind == "tab.move").Session);
+
+        cli.Boot.Time = DateTimeOffset.Now.AddSeconds(1);                        // Windows restarted,
+        edge.HostProcessId = 5151;                                              // so did the browser,
+        edge.Navigate(12, "Weather", "https://weather.example.com/");           // and id 12 is another page now
+
+        var result = cli.Run("layout", "rollback", "--yes", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        var json = result.Json();
+        Assert.Contains(json.GetProperty("meta").GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("before Windows last restarted"));
+        Assert.Contains(json.GetProperty("data").GetProperty("skipped").EnumerateArray(),
+            s => s.GetProperty("reason").GetString()!.Contains("no longer the same tabs"));
+        Assert.Equal([21, 22], BrowserWindows(edge)[2]);  // same page: back in its window
+        Assert.Equal([12], BrowserWindows(edge)[900]);     // another page: left where it is
+    }
+
+    [Fact]
+    public void Rollback_skips_what_was_moved_since_the_apply_unless_forced()
+    {
+        var (cli, _) = Scene();
+        Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
+        cli.Shell.MoveWindow(0x100, FakeShell.Id(2)); // the user moved Outlook on, from Main to Work
+
+        var result = cli.Run("layout", "rollback", "--yes", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains(result.Json().GetProperty("data").GetProperty("skipped").EnumerateArray(),
+            s => s.GetProperty("reason").GetString()!.Contains("moved since the apply"));
+        Assert.Equal(FakeShell.Id(2), DesktopOf(cli, 0x100));
+
+        Assert.Equal(0, cli.Run("layout", "rollback", "20261210-000001", "--force", "--yes").ExitCode);
+        Assert.Equal(FakeShell.Id(3), DesktopOf(cli, 0x100));
+    }
+
+    [Fact]
+    public void On_a_terminal_rollback_shows_what_it_would_undo_before_asking()
+    {
+        var cli = new CliHarness { CanPrompt = true, PromptAnswer = "n" };
+        Assert.Equal(0, cli.Run("layout", "apply", Write("desktops:\n  - name: Mail\n    windows:\n      - proc:code\n"), "--yes").ExitCode);
+
+        var result = cli.Run("layout", "rollback");
+
+        Assert.Equal(ExitCodes.Cancelled, result.ExitCode);
+        Assert.Contains("Rollback of 20261210-000001", result.Stdout);
+        Assert.Contains("move window 0x200 Code", result.Stdout);
+        Assert.Contains("Undo the changes of 20261210-000001?", result.Stderr);
+        Assert.Equal(FakeShell.Id(3), DesktopOf(cli, 0x200));
+    }
+
+    [Fact]
+    public void A_terminal_tab_that_shifted_since_the_plan_is_not_renamed()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AfterCreate = () => cli.Terminal.Tabs[0x6001].Insert(0, new(0, "new tab", false)); // opened mid-apply
+
+        var result = cli.Run("layout", "apply", Write(Sorting), "--yes", "--json");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        var failed = Assert.Single(result.Json().GetProperty("data").GetProperty("failed").EnumerateArray());
+        Assert.Equal("terminal.rename", failed.GetProperty("change").GetProperty("kind").GetString());
+        Assert.Contains("is called 'PowerShell' now, not 'npm run dev'", failed.GetProperty("reason").GetString());
+        Assert.DoesNotContain(cli.Timeline, c => c.StartsWith("terminal: rename", StringComparison.Ordinal));
+        Assert.Empty(result.Json().GetProperty("meta").GetProperty("warnings").EnumerateArray()); // the one failure is the error, not also a warning
+    }
+
+    [Fact]
+    public void Plan_prints_a_plan_id_and_apply_with_expect_refuses_a_plan_that_changed()
+    {
+        var (cli, _) = Scene();
+        var path = Write(Sorting);
+
+        var planId = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("planId").GetString()!;
+        Assert.Matches("^[0-9a-f]{10}$", planId);
+        Assert.Contains($"Plan id: {planId}", cli.Run("layout", "plan", path).Stdout);
+
+        cli.Shell.MoveWindow(0x100, FakeShell.Id(1)); // Outlook is on desktop 1 already: the plan is different now
+        cli.Timeline.Clear();
+        var stale = cli.Run("layout", "apply", path, "--expect", planId, "--yes", "--json");
+
+        Assert.Equal(ExitCodes.Conflict, stale.ExitCode);
+        Assert.Contains(planId, stale.Json().GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains("vd layout plan", stale.Json().GetProperty("error").GetProperty("hint").GetString());
+        Assert.Empty(cli.Timeline);
+
+        var fresh = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data").GetProperty("planId").GetString()!;
+        Assert.NotEqual(planId, fresh);
+        Assert.Equal(0, cli.Run("layout", "apply", path, "--expect", fresh, "--yes").ExitCode);
+    }
+
+    [Fact]
+    public void Others_leaves_the_foreground_window_where_it_is()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Foreground = 0x300; // the terminal running vd, say
+        var path = Write("desktops:\n  - name: Work\n    windows:\n      - title:main.cs\n  - name: Archive\noptions:\n  others: Archive\n");
+
+        var data = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data");
+
+        var moved = data.GetProperty("changes").EnumerateArray()
+            .Where(c => c.GetProperty("kind").GetString() == "window.move")
+            .Select(c => c.GetProperty("window").GetString());
+        Assert.Equal(["0x100"], moved);
+        Assert.Contains(data.GetProperty("notes").EnumerateArray(), n => n.GetProperty("kind").GetString() == "foreground");
+    }
+
+    [Fact]
+    public void Numbered_terminal_ids_of_windows_on_other_desktops_are_notes_not_unmatched()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2);
+        var path = Write("""
+            desktops:
+              - name: Mail
+                tabs:
+                  - terminal:0x6002:1
+            terminal:
+              - tab: terminal:0x6002:2
+                title: dev server
+            """);
+
+        var data = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data");
+
+        Assert.Equal(0, data.GetProperty("changes").GetArrayLength());
+        var notes = data.GetProperty("notes").EnumerateArray().Select(n => n.GetProperty("message").GetString()!).ToList();
+        Assert.Equal(2, notes.Count);
+        Assert.All(notes, n => Assert.Contains("is on desktop 2 (hidden)", n));
+    }
+
+    [Fact]
+    public void Two_terminal_entries_for_one_tab_with_different_titles_are_an_error()
+    {
+        var (cli, _) = Scene();
+        var path = Write("terminal:\n  - tab: terminal:0x6001:2\n    title: a\n  - tab: title:npm run dev\n    title: b\n");
+
+        var result = cli.Run("layout", "plan", path, "--json");
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        Assert.Contains("both name tab terminal:0x6001:2", result.Json().GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void Others_does_not_sweep_a_terminal_window_whose_tab_a_rule_placed_but_could_not_move()
+    {
+        var (cli, _) = Scene();
+        var path = Write("desktops:\n  - name: Work\n    tabs:\n      - terminal:0x6001:2\n  - name: Archive\noptions:\n  others: Archive\n");
+
+        var data = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data");
+
+        Assert.Contains(data.GetProperty("notes").EnumerateArray(), n => n.GetProperty("kind").GetString() == "skipped");
+        Assert.DoesNotContain(data.GetProperty("changes").EnumerateArray(), c => c.GetProperty("window").GetString() == "0x6001");
+    }
+
+    [Fact]
+    public void Layout_errors_never_suggest_all_and_use_the_right_article()
+    {
+        var (cli, _) = Scene();
+
+        var many = cli.Run("layout", "plan", Write("terminal:\n  - tab: title:Jira\n    title: x\n"), "--json").Json().GetProperty("error");
+        Assert.DoesNotContain("--all", many.GetProperty("hint").GetString());
+        Assert.Contains("more specific selector", many.GetProperty("hint").GetString());
+
+        var edgeTab = cli.Run("layout", "plan", Write("terminal:\n  - tab: edge:11\n    title: x\n"), "--json").Json().GetProperty("error");
+        Assert.Contains("is an Edge tab", edgeTab.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void Apply_and_rollback_refuse_to_start_while_another_one_runs()
+    {
+        var (cli, _) = Scene();
+        using var acquired = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var other = new Thread(() =>
+        {
+            using var mutex = new Mutex(false, cli.Lock.Name);
+            mutex.WaitOne();
+            acquired.Set();
+            release.Wait();
+            mutex.ReleaseMutex();
+        });
+        other.Start();
+        acquired.Wait();
+        try
+        {
+            var apply = cli.Run("layout", "apply", Write(Sorting), "--yes");
+            Assert.Equal(ExitCodes.Conflict, apply.ExitCode);
+            Assert.Contains("Another 'vd layout apply' or 'vd layout rollback' is running", apply.Stderr);
+            Assert.Equal(ExitCodes.Conflict, cli.Run("layout", "rollback", "--yes").ExitCode);
+            Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--dry-run").ExitCode); // previews need no lock
+            Assert.Empty(cli.Timeline);
+        }
+        finally
+        {
+            release.Set();
+            other.Join();
+        }
+
+        Assert.Equal(0, cli.Run("layout", "apply", Write(Sorting), "--yes").ExitCode);
+    }
+
+    [Fact]
+    public void Rollback_finds_a_desktop_that_was_created_just_before_vd_stopped()
+    {
+        var cli = new CliHarness();
+        cli.Shell.CreateDesktop("Orion"); // created, but vd stopped before it could record the new desktop's id
+        cli.Journal.Save(new Vd.Cli.Layouts.LayoutJournalRecord
+        {
+            Id = cli.Journal.NewId(DateTimeOffset.Now),
+            Time = DateTimeOffset.Now,
+            File = "crashed.vd.yaml",
+            Planned = 1,
+            Steps = [new() { Kind = "desktop.create", Status = "pending", Text = "create desktop 'Orion'", NewName = "Orion" }],
+        });
+        cli.Timeline.Clear();
+
+        var result = cli.Run("layout", "rollback", "--yes");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["Desktop 1", "Work", "Mail"], cli.Shell.GetDesktops().Select(d => d.DisplayName));
+        Assert.Contains("shell: remove 4 fallback 3", cli.Timeline);
     }
 }

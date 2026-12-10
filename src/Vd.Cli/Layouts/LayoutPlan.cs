@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Vd.Cli.Shell;
 using Vd.Cli.Tabs;
 
@@ -51,4 +53,29 @@ public sealed record LayoutPlan(
     IReadOnlyList<PlannedDesktop> Desktops,
     IReadOnlyList<LayoutChange> Changes,
     IReadOnlyList<LayoutNote> Notes,
-    int InPlace);
+    int InPlace)
+{
+    /// <summary>
+    /// Short fingerprint of the ordered changes: what moves where, what gets which name. <c>layout plan</c> prints it,
+    /// and <c>layout apply --expect</c> refuses a plan that came out differently. Window titles are left out, since
+    /// they change all the time without changing what the plan does.
+    /// </summary>
+    public string Id
+    {
+        get
+        {
+            var lines = Changes.Select(change => change switch
+            {
+                CreateDesktopChange c => $"create|{c.Desktop.Name}",
+                RenameDesktopChange r => $"rename|{r.Desktop.Existing!.Id}|{r.NewName}",
+                MoveDesktopChange m => $"order|{m.Desktop.Existing?.Id.ToString() ?? m.Desktop.Name}|{m.From}|{m.To}",
+                RenameTerminalChange t => $"title|{t.Tab.Id}|{t.Tab.Title}|{t.Title}",
+                MoveTabsChange t => $"tabs|{t.Step.Kind}|{string.Join(",", t.Step.Tabs.Select(tab => tab.Id))}|{t.Step.Window?.HandleHex}|{t.Desktop.Name}|{t.OwnWindow}",
+                MoveWindowChange w => $"window|{w.Window.HandleHex}|{w.Desktop.Name}",
+                _ => change.Kind,
+            });
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines)));
+            return Convert.ToHexStringLower(hash)[..10];
+        }
+    }
+}

@@ -26,6 +26,9 @@ public sealed class CliRuntime
     public string? Command { get; private set; }
     public IAnsiConsole Out { get; private set; }
     public IAnsiConsole Err { get; private set; }
+
+    /// <summary>Where shell and unexpected failures are logged; tests point it at a temp folder.</summary>
+    public DiagnosticLog Log { get; set; } = new();
     public bool IsJson => Mode == OutputMode.Json;
     public IReadOnlyList<string> Warnings => _warnings;
 
@@ -57,10 +60,10 @@ public sealed class CliRuntime
     /// Primary result: JSON envelope, or the human renderer on stdout. With <paramref name="error"/>, the
     /// envelope reports a failure (<c>ok=false</c>) that still carries <paramref name="data"/>.
     /// </summary>
-    public void Emit(object data, Action<IAnsiConsole> renderHuman, JsonError? error = null)
+    public void Emit(object data, Action<IAnsiConsole> renderHuman, JsonError? error = null, string? diagnosticLog = null)
     {
         if (IsJson)
-            WriteEnvelope(new JsonEnvelope(error is null, data, error, Meta(null)));
+            WriteEnvelope(new JsonEnvelope(error is null, data, error, Meta(diagnosticLog)));
         else
             renderHuman(Out);
     }
@@ -79,17 +82,22 @@ public sealed class CliRuntime
     /// </summary>
     public int DonePartially(object data, string summaryMarkup, CliException error)
     {
+        // A shell failure is as unexpected here as anywhere else, so it gets the same diagnostic log.
+        var logPath = error.WantsDiagnosticLog ? Log.TryWrite(this, error) : null;
+
         Emit(data, console =>
         {
             if (!Quiet)
                 console.MarkupLine(summaryMarkup);
-        }, new JsonError(error.Kind, error.Message, error.Hint, error.ExitCode));
+        }, new JsonError(error.Kind, error.Message, error.Hint, error.ExitCode), logPath);
 
         if (!IsJson)
         {
             Err.MarkupLineInterpolated($"[red]error:[/] {error.Message}");
             if (error.Hint is not null)
                 Err.MarkupLineInterpolated($"[grey]hint:[/] {error.Hint}");
+            if (logPath is not null && !Quiet)
+                Err.MarkupLineInterpolated($"[grey]Diagnostic log saved to {logPath}. Include it when reporting a bug.[/]");
         }
 
         return error.ExitCode;

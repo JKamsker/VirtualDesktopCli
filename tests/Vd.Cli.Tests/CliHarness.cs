@@ -40,6 +40,15 @@ internal sealed class CliHarness
 
     public FakeLayoutJournal Journal { get; }
 
+    /// <summary>When Windows "started"; set it after an apply to simulate a restart.</summary>
+    public SystemBoot Boot { get; } = new();
+
+    /// <summary>Its own mutex, so layout tests of other classes running in parallel never collide.</summary>
+    public LayoutLock Lock { get; } = new($@"Local\vd-layout-test-{Guid.NewGuid():N}");
+
+    /// <summary>Diagnostic logs go to a temp folder, never to the real %LOCALAPPDATA%\vd.</summary>
+    public string LogDirectory { get; } = Path.Combine(Path.GetTempPath(), "vd-tests", "logs-" + Guid.NewGuid().ToString("N"));
+
     /// <summary>Every call to the shell, browsers, Terminal and journal, in order, prefixed with its source.</summary>
     public List<string> Timeline => Shell.Calls.Timeline;
 
@@ -61,7 +70,7 @@ internal sealed class CliHarness
             stderr.Interactive();
             stderr.Input.PushTextWithEnter(PromptAnswer);
         }
-        var runtime = new CliRuntime(new FixedConsoles(stdout, stderr));
+        var runtime = new CliRuntime(new FixedConsoles(stdout, stderr)) { Log = new DiagnosticLog(LogDirectory) };
         runtime.Preconfigure(args);
 
         var services = new ServiceCollection();
@@ -72,6 +81,8 @@ internal sealed class CliHarness
         services.AddSingleton<ISetupEnvironment>(Setup);
         services.AddSingleton<IWindowHints>(Hints);
         services.AddSingleton<ILayoutJournal>(Journal);
+        services.AddSingleton(Boot);
+        services.AddSingleton(Lock);
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config =>

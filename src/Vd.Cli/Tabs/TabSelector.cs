@@ -1,4 +1,6 @@
+using System.Globalization;
 using Vd.Cli.Common;
+using Vd.Cli.Shell;
 using Vd.Cli.Windows;
 
 namespace Vd.Cli.Tabs;
@@ -9,6 +11,7 @@ public enum TabQueryKind
     Id,
     Domain,
     Url,
+    UrlExact,
     Title,
     Group,
     Window,
@@ -20,12 +23,15 @@ public sealed record TabQuery(TabQueryKind Kind, string Value, nint Handle = 0);
 
 /// <summary>
 /// Resolves a TAB argument: <c>active</c> | id (<c>edge:123</c>, <c>terminal:0x1A2B:2</c>, <c>terminal:0x1A2B:active</c>) |
-/// <c>domain:HOST</c> | <c>url:TEXT</c> | <c>title:TEXT</c> | <c>group:NAME</c> | <c>window:HANDLE</c> | TEXT (in title or URL).
+/// <c>domain:HOST</c> | <c>url:TEXT</c> | <c>url=EXACT-URL</c> | <c>title:TEXT</c> | <c>group:NAME</c> | <c>window:HANDLE</c> | TEXT (in title or URL).
 /// </summary>
 public static class TabSelector
 {
     public const string Syntax =
-        "active, ids from 'vd tab list' (edge:123 or edge:1,edge:2), domain:HOST, url:TEXT, title:TEXT, group:NAME, window:HANDLE, or text in the title or URL";
+        "active, ids from 'vd tab list' (edge:123 or edge:1,edge:2), domain:HOST, url:TEXT, url=EXACT-URL, title:TEXT, group:NAME, window:HANDLE, or text in the title or URL";
+
+    /// <summary>Prefix of the exact-URL selector, <c>url=https://example.com/page</c>.</summary>
+    public const string ExactUrlPrefix = "url=";
 
     /// <summary>Last part of <c>terminal:0x1A2B:active</c>, the selected tab of a Terminal window.</summary>
     public const string ActiveSuffix = "active";
@@ -38,6 +44,15 @@ public static class TabSelector
 
         if (token.Equals("active", StringComparison.OrdinalIgnoreCase))
             return new TabQuery(TabQueryKind.Active, token);
+
+        // Checked before the "prefix:" forms, because the URL itself contains a colon.
+        if (token.StartsWith(ExactUrlPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var url = token[ExactUrlPrefix.Length..].Trim();
+            return url.Length > 0
+                ? new TabQuery(TabQueryKind.UrlExact, url)
+                : throw CliException.Usage($"'{token}' needs a URL, like url=https://example.com/page.", "Run 'vd tab list --json' to see tab URLs.");
+        }
 
         var colon = token.IndexOf(':');
         if (colon > 0)
@@ -95,6 +110,7 @@ public static class TabSelector
             TabQueryKind.Domain => tabs.Where(t => t.Domain is { } d
                 && (d.Equals(query.Value, StringComparison.OrdinalIgnoreCase) || d.EndsWith("." + query.Value, StringComparison.OrdinalIgnoreCase))),
             TabQueryKind.Url => tabs.Where(t => t.Url?.Contains(query.Value, StringComparison.OrdinalIgnoreCase) == true),
+            TabQueryKind.UrlExact => tabs.Where(t => t.Url?.Equals(query.Value, StringComparison.OrdinalIgnoreCase) == true),
             TabQueryKind.Title => tabs.Where(t => t.Title.Contains(query.Value, StringComparison.OrdinalIgnoreCase)),
             TabQueryKind.Group => tabs.Where(t => t.Group?.Equals(query.Value, StringComparison.OrdinalIgnoreCase) == true),
             TabQueryKind.Window => tabs.Where(t => t.Window?.Handle == query.Handle),
@@ -117,6 +133,14 @@ public static class TabSelector
 
         if (list.Count > 0)
             return list;
+
+        // terminal:0x1A2B:2 in a Terminal window on another desktop: the tab exists, vd just cannot see it from here.
+        if (HiddenTerminalTab(token, snapshot) is { } hidden)
+            throw TerminalReach.OnOtherDesktop(token.Trim(), hidden.Window);
+
+        // Terminal tabs never come from the extension, so the hint about unconnected browsers would mislead.
+        if (query.Kind == TabQueryKind.Id && IsTerminalId(query.Value))
+            throw CliException.NotFound($"No tab matches '{token}'.", "Run 'vd tab list --app terminal' to see Terminal tabs and ids.");
 
         var hint = query.Kind == TabQueryKind.Active
             ? "The foreground window is not a connected browser or Terminal window."
@@ -143,6 +167,41 @@ public static class TabSelector
             $"'{token}' matches {matches.Count} tabs: {preview}{(matches.Count > 5 ? ", …" : string.Empty)}.",
             "Use an id from 'vd tab list', or pass --all to act on every match.");
     }
+
+    /// <summary>
+    /// A numbered Terminal id (<c>terminal:0x1A2B:2</c>) of a window on another desktop, where Terminal hides its tabs:
+    /// that window and the 0-based position. Null for anything else, including ids of tabs vd can see.
+    /// </summary>
+    public static (WindowInfo Window, int Index)? HiddenTerminalTab(string token, TabSnapshot snapshot)
+    {
+        token = token.Trim();
+        if (!IsTerminalId(token))
+            return null;
+
+        var rest = token[(TabApps.Terminal.Length + 1)..];
+        var colon = rest.LastIndexOf(':');
+        if (colon <= 0 || !int.TryParse(rest.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number < 1)
+            return null;
+
+        WindowQuery window;
+        try
+        {
+            window = WindowSelector.Parse(rest[..colon]);
+        }
+        catch (CliException)
+        {
+            return null;
+        }
+
+        if (window.Kind != WindowQueryKind.Handle)
+            return null;
+
+        // The catalog lists such a window as one partial entry: its selected tab, terminal:0x…:active.
+        var partial = snapshot.Tabs.FirstOrDefault(t => t.IsTerminal && t.Partial && t.Window?.Handle == window.Handle);
+        return partial?.Window is { } host ? (host, number - 1) : null;
+    }
+
+    private static bool IsTerminalId(string token) => token.StartsWith(TabApps.Terminal + ":", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>"edge:1,edge:2" selects exactly those tabs. Only id lists split on commas; titles may contain them.</summary>
     private static string[]? IdList(string token)

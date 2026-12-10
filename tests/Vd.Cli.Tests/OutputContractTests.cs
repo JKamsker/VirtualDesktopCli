@@ -102,6 +102,24 @@ public class OutputContractTests
         Assert.Empty(cli.Shell.Calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Arguments_after_a_double_dash_are_a_usage_error_not_ignored(bool json)
+    {
+        var cli = new CliHarness();
+        string[] args = json ? ["window", "list", "--json", "--", "foo"] : ["window", "list", "--", "foo"];
+
+        var result = cli.Run(args);
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        if (json)
+            Assert.Contains("'--'", result.Json().GetProperty("error").GetProperty("message").GetString());
+        else
+            Assert.Contains("Unexpected argument(s) after '--': foo", result.Stderr);
+        Assert.DoesNotContain("0x100", result.Stdout);
+    }
+
     [Fact]
     public void Every_example_in_the_help_parses_with_strict_parsing()
     {

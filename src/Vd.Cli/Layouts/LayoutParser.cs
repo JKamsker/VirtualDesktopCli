@@ -16,7 +16,7 @@ public static partial class LayoutParser
 {
     public const int CurrentVersion = 1;
 
-    private const string Hint = "Run 'vd layout save example.vd.yaml' to see a valid layout of this machine, or see 'Layouts' in the README.";
+    private const string Hint = "Run 'vd layout save example.vd.yaml' to see a valid layout of this machine, or see 'Layout files' in the README.";
 
     public static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
 

@@ -7,12 +7,14 @@ namespace Vd.Cli.Layouts;
 /// <summary>Lists the journals of past <c>layout apply</c> runs, newest first.</summary>
 public sealed class LayoutHistoryCommand(ILayoutJournal journal, CliRuntime runtime) : Command<GlobalSettings>
 {
-    public sealed record Item(string Id, DateTimeOffset Time, string File, int Planned, int Changes, int Failed, bool RolledBack, DateTimeOffset? RolledBackAt);
+    /// <param name="RollbackLeft">Steps a rollback attempt could not undo yet (failed or blocked); 0 once rolled back.</param>
+    public sealed record Item(string Id, DateTimeOffset Time, string File, int Planned, int Changes, int Failed, bool RolledBack, DateTimeOffset? RolledBackAt, int RollbackLeft);
 
     public override int Execute(CommandContext context, GlobalSettings settings, CancellationToken cancellationToken)
     {
         var items = journal.List()
-            .Select(r => new Item(r.Id, r.Time, r.File, r.Planned, r.Done, r.Failed, r.RolledBackAt is not null, r.RolledBackAt))
+            .Select(r => new Item(r.Id, r.Time, r.File, r.Planned, r.Done, r.Failed, r.RolledBackAt is not null, r.RolledBackAt,
+                r.RolledBackAt is null ? r.RollbackFailed + r.RollbackBlocked : 0))
             .ToList();
 
         runtime.Emit(items, console =>
@@ -40,7 +42,9 @@ public sealed class LayoutHistoryCommand(ILayoutJournal journal, CliRuntime runt
                     Markup.Escape(Path.GetFileName(item.File)),
                     item.Changes == item.Planned ? item.Changes.ToString() : $"{item.Changes}/{item.Planned}",
                     item.Failed == 0 ? "[grey]0[/]" : $"[red]{item.Failed}[/]",
-                    item.RolledBackAt is { } at ? $"yes, {at.ToLocalTime():yyyy-MM-dd HH:mm}" : "[grey]no[/]");
+                    item.RolledBackAt is { } at ? $"yes, {at.ToLocalTime():yyyy-MM-dd HH:mm}"
+                        : item.RollbackLeft > 0 ? $"[yellow]partly ({item.RollbackLeft} left)[/]"
+                        : "[grey]no[/]");
             }
 
             console.Write(table);

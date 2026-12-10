@@ -320,6 +320,73 @@ public class TabCommandTests
     }
 
     [Fact]
+    public void A_numbered_id_of_a_terminal_window_on_another_desktop_asks_to_switch_there_instead_of_not_found()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2);
+        cli.Shell.AddWindow(0x7001, "Something - Mozilla Firefox", "firefox", 1); // unconnected: must not show up in the hint
+
+        var show = cli.Run("tab", "show", "terminal:0x6002:2");
+        Assert.Equal(ExitCodes.Conflict, show.ExitCode);
+        Assert.Contains("terminal:0x6002:2 is on desktop 2", show.Stderr);
+        Assert.Contains("vd tab focus terminal:0x6002:2", show.Stderr);
+        Assert.DoesNotContain("Firefox", show.Stderr);
+
+        var unknown = cli.Run("tab", "show", "terminal:0x9999:1");
+        Assert.Equal(ExitCodes.NotFound, unknown.ExitCode);
+        Assert.DoesNotContain("Firefox", unknown.Stderr);
+        Assert.Contains("--app terminal", unknown.Stderr);
+    }
+
+    [Fact]
+    public void Focusing_a_numbered_terminal_id_on_another_desktop_switches_there_then_selects_that_tab()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2);
+        cli.Terminal.Tabs[0x6002] = [new(0, "PowerShell", false), new(1, "npm run dev", true)];
+        cli.Terminal.Visible = h => cli.Shell.DescribeWindow(h)?.DesktopId == cli.Shell.GetDesktops().Single(d => d.IsCurrent).Id; // like Terminal
+
+        var dryRun = cli.Run("tab", "focus", "terminal:0x6002:2", "--dry-run");
+        Assert.Equal(0, dryRun.ExitCode);
+        Assert.Contains("would switch to desktop 2", dryRun.Stdout);
+        Assert.Empty(cli.Shell.Calls);
+
+        var focus = cli.Run("tab", "focus", "terminal:0x6002:2", "--json");
+
+        Assert.Equal(0, focus.ExitCode);
+        Assert.Equal(["switch 2", "focus-window 0x6002"], cli.Shell.Calls);
+        Assert.Equal(["select 0x6002 1"], cli.Terminal.Calls);
+        Assert.Equal("npm run dev", focus.Json().GetProperty("data").GetProperty("tab").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public void Show_of_a_partial_terminal_entry_does_not_claim_a_position()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2);
+
+        var json = cli.Run("tab", "show", "terminal:0x6002:active", "--json").Json().GetProperty("data");
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.GetProperty("index").ValueKind);
+
+        var human = cli.Run("tab", "show", "terminal:0x6002:active");
+        Assert.Contains("0x6002 (selected tab, position unknown)", human.Stdout);
+        Assert.DoesNotContain("(tab 1)", human.Stdout);
+    }
+
+    [Fact]
+    public void Exact_url_selects_only_the_tab_with_exactly_that_url()
+    {
+        var (cli, edge) = Scene();
+        edge.AddWindow(3, 0x5003, 3, (31, "PR #89 files", "https://github.com/x/orion/pull/89/files"));
+
+        var exact = cli.Run("tab", "list", "url=https://github.com/x/orion/pull/89", "--json").Json().GetProperty("data");
+        Assert.Equal(["edge:12"], exact.EnumerateArray().Select(t => t.GetProperty("id").GetString()));
+
+        var contains = cli.Run("tab", "list", "url:https://github.com/x/orion/pull/89", "--json").Json().GetProperty("data");
+        Assert.Equal(2, contains.GetArrayLength());
+    }
+
+    [Fact]
     public void Focus_dry_run_reports_the_switch_without_doing_it()
     {
         var (cli, edge) = Scene();

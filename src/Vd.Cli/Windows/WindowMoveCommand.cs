@@ -107,7 +107,8 @@ public sealed class WindowMoveCommand(IVirtualDesktopShell shell, CliRuntime run
             return ExitCodes.Success;
         }
 
-        foreach (var (w, error) in failed)
+        // A single failure is the error itself; repeating it as a warning would only say it twice.
+        foreach (var (w, error) in failed.Count > 1 ? failed : [])
             runtime.Warn($"Did not move {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': {error.Message}");
         return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
             $"{failed.Count} of {toMove.Count} windows did not move."));

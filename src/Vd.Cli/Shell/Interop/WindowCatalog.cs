@@ -38,9 +38,10 @@ internal static class WindowCatalog
 
                     windows.Add(Describe(shell, view, hwnd, byId, processNames));
                 }
-                catch (COMException)
+                catch (Exception ex) when (IsViewFailure(ex))
                 {
-                    // Views can disappear while we enumerate; skip them.
+                    // Views can disappear while we enumerate, or belong to a process vd may not inspect; skip them
+                    // rather than fail 'window list' and everything built on it.
                 }
             }
         }
@@ -51,6 +52,13 @@ internal static class WindowCatalog
 
         return windows;
     }
+
+    /// <summary>
+    /// What one bad view can throw: COM and Win32 errors (<see cref="ExternalException"/>, which includes
+    /// <see cref="COMException"/>), a vanished handle or process, access denied, or an object that is no view.
+    /// </summary>
+    private static bool IsViewFailure(Exception ex) =>
+        ex is ExternalException or ArgumentException or UnauthorizedAccessException or InvalidCastException;
 
     public static WindowInfo Describe(
         ShellServices shell,
@@ -89,7 +97,7 @@ internal static class WindowCatalog
         {
             id = shell.PublicManager.GetWindowDesktopId(hwnd);
         }
-        catch (COMException)
+        catch (Exception ex) when (IsViewFailure(ex))
         {
             view.GetVirtualDesktopId(out id);
         }
@@ -106,7 +114,7 @@ internal static class WindowCatalog
             view.GetAppUserModelId(out var appId);
             return string.IsNullOrEmpty(appId) ? null : appId;
         }
-        catch (COMException)
+        catch (Exception ex) when (IsViewFailure(ex))
         {
             return null;
         }

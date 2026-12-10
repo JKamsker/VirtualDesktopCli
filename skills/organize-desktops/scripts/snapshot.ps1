@@ -12,18 +12,25 @@
         TAB terminal:0x40E0E:2  "PowerShell"  generic  cwd=E:\Git\devtools
 
   With -Content it also reads generically named Terminal tabs (PowerShell, cmd, bash…) on the
-  current desktop, so a plan can name them after what they do. Terminal only exposes tabs of windows
+  current desktop, so a plan can name them after what they do. To read a background tab, vd selects
+  it for a moment and then restores the previous selection. Terminal only exposes tabs of windows
   on the current desktop; others are marked "partial" and listed as their selected tab,
   terminal:0x…:active.
 
-  -Json writes the raw data (desktops, windows, tabs, warnings, session window) instead, e.g. to keep
-  as the "before" state for undo.
+  "<- this session" marks the foreground window, but only when it is a terminal (the one running the
+  agent, normally); any other foreground app gets no mark.
+
+  -Json writes the raw data (desktops, windows, tabs, warnings, session window) instead.
 #>
 param(
     [switch]$Content,
     [switch]$Json,
     [int]$TitleWidth = 60
 )
+
+# vd writes UTF-8; without this, a captured run decodes it in the console code page (cp850 and the like),
+# and titles with umlauts, dashes or spinner glyphs arrive garbled.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $ErrorActionPreference = 'Stop'
 
@@ -61,7 +68,10 @@ $tabEnvelope = Invoke-Vd @('tab', 'list')
 $tabs = @($tabEnvelope.data)
 $warnings = @($tabEnvelope.meta.warnings)
 # The foreground window is usually the terminal running this agent; moving it takes the conversation out of view.
-$session = try { (Invoke-Vd @('window', 'show', 'active')).data.handle } catch { $null }
+# Only a terminal host counts: if the user clicked into Edge meanwhile, nothing is "this session".
+$terminalHosts = 'WindowsTerminal', 'conhost', 'OpenConsole', 'powershell', 'pwsh', 'cmd', 'wezterm-gui', 'alacritty', 'mintty', 'Code', 'Cursor'
+$active = try { (Invoke-Vd @('window', 'show', 'active')).data } catch { $null }
+$session = if ($active -and $active.processName -in $terminalHosts) { $active.handle } else { $null }
 
 $current = ($desktops | Where-Object isCurrent).number
 foreach ($tab in $tabs) {

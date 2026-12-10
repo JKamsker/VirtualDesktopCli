@@ -44,7 +44,7 @@ public sealed class CliException(string kind, int exitCode, string message, stri
     /// of several that keeps the first one's kind, exit code and hint.
     /// </summary>
     public static CliException Partial(IReadOnlyList<CliException> failures, string summary) =>
-        failures.Count == 1 ? failures[0] : new(failures[0].Kind, failures[0].ExitCode, summary, failures[0].Hint);
+        failures.Count == 1 ? failures[0] : new(failures[0].Kind, failures[0].ExitCode, summary, failures[0].Hint, failures[0]);
 
     public static CliException Cancelled(string message = "Cancelled.") =>
         new("cancelled", ExitCodes.Cancelled, message);

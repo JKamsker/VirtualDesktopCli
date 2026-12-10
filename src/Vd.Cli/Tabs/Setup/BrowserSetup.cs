@@ -169,9 +169,14 @@ public sealed class BrowserSetup(ISetupEnvironment env)
             WriteLauncher(env.DotnetExecutable ?? "dotnet");
 
         // 'vd setup firefox' after an update must not break Edge: its manifest still names the old copy,
-        // which is about to be deleted. Every registered browser moves to this copy first.
+        // which is about to be deleted. Every registered browser moves to this copy first, and the unpacked
+        // Chromium extension those browsers load from vd's folder gets this version's files with it.
         foreach (var flavor in Targets.Where(IsRegistered).Select(t => t.Flavor).Distinct().ToList())
+        {
             WriteHostManifest(flavor);
+            if (flavor == ExtensionFlavor.Chromium)
+                CopyExtension(flavor);
+        }
 
         RemoveOtherHosts();
     }

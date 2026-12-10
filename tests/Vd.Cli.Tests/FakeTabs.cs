@@ -43,7 +43,18 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
     /// <summary>Where the host runs from; setup restarts hosts that are not in its copy.</summary>
     public string? HostDirectory { get; set; }
 
-    public HostInfo Info => new(BridgeProtocol.Version, browser, "0.2.0", 4242, "test-pipe", HostVersion, HostDirectory);
+    /// <summary>The process id of the browser's vd host; a new one simulates a browser restart.</summary>
+    public int HostProcessId { get; set; } = 4242;
+
+    public HostInfo Info => new(BridgeProtocol.Version, browser, "0.2.0", HostProcessId, "test-pipe", HostVersion, HostDirectory);
+
+    /// <summary>The tab shows another page now, as a reused id after a browser restart does.</summary>
+    public void Navigate(int tabId, string title, string url)
+    {
+        var window = _windows.Single(w => w.Tabs.Any(t => t.Id == tabId));
+        var index = window.Tabs.FindIndex(t => t.Id == tabId);
+        window.Tabs[index] = (tabId, title, url);
+    }
 
     public string ProcessName => browser == "edge" ? "msedge" : browser;
 
@@ -134,7 +145,14 @@ internal sealed class FakeTerminalTabs : ITerminalTabs
 
     public Dictionary<(nint Window, int Index), string> Text { get; } = [];
 
-    public IReadOnlyList<TerminalTab> GetTabs(nint window) => Tabs.GetValueOrDefault(window) ?? [];
+    /// <summary>
+    /// Set to hide a window's tabs the way Terminal does for windows on other desktops; by default every
+    /// window's tabs are visible.
+    /// </summary>
+    public Func<nint, bool>? Visible { get; set; }
+
+    public IReadOnlyList<TerminalTab> GetTabs(nint window) =>
+        Visible?.Invoke(window) == false ? [] : Tabs.GetValueOrDefault(window) ?? [];
 
     public void Select(nint window, int index) => Calls.Add($"select 0x{(long)window:X} {index}");
 

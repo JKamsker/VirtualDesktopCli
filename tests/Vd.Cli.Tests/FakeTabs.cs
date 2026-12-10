@@ -34,6 +34,9 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
 
     public List<string> Calls { get; } = [];
 
+    /// <summary>Runs after each move, e.g. to have the user open another window at the same moment.</summary>
+    public Action? AfterMove { get; set; }
+
     /// <summary>The vd version this browser's host runs; set an old one to simulate a host from before an update.</summary>
     public string? HostVersion { get; set; } = CliVersion.Current;
 
@@ -69,6 +72,7 @@ internal sealed class FakeBrowser(FakeShell shell, string browser) : IBrowserCon
         }
 
         target.Tabs.AddRange(moved);
+        AfterMove?.Invoke();
         return new BrowserMoveResult(target.Id, windowId is null, moved.Count);
     }
 
@@ -181,9 +185,12 @@ internal sealed class FakeSetupEnvironment : ISetupEnvironment, IDisposable
         }
     }
 
-    public string? DotnetExecutable => @"C:\dotnet\dotnet.exe";
+    public string? DotnetExecutable { get; set; } = @"C:\dotnet\dotnet.exe";
 
     public string Version => CliVersion.Current;
+
+    /// <summary>850 is the OEM code page of German and other Western European Windows installs.</summary>
+    public int ConsoleCodePage { get; set; } = 850;
 
     public void StopHost(int processId) => StoppedHosts.Add(processId);
 

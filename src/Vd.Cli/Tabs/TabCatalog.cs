@@ -117,9 +117,11 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
             if (tabs.Count == 0)
             {
                 // On the current desktop: the tab row is hidden and the window is its single tab.
-                // Elsewhere Terminal exposes nothing, so only the active tab (the window title) is known.
+                // Elsewhere Terminal exposes nothing, so only the active tab (the window title) is known,
+                // not its position: the id names "whichever tab is selected", not tab 1.
                 var partial = window.DesktopId != current && !window.IsOnAllDesktops;
-                yield return new TabInfo(TerminalId(window, 0), TabApps.Terminal, 0, window.Title, null, true, false, null, window, Partial: partial);
+                var id = partial ? ActiveTerminalId(window) : TerminalId(window, 0);
+                yield return new TabInfo(id, TabApps.Terminal, 0, window.Title, null, true, false, null, window, Partial: partial);
                 continue;
             }
 
@@ -130,6 +132,12 @@ public sealed class TabCatalog(IVirtualDesktopShell shell, ITabBridge bridge, IT
 
     /// <summary>terminal:0x1A2B:2 = second tab of that window (1-based, as the tab row shows them).</summary>
     public static string TerminalId(WindowInfo window, int index) => $"{TabApps.Terminal}:{window.HandleHex}:{index + 1}";
+
+    /// <summary>
+    /// terminal:0x1A2B:active = the selected tab of that window. Listed for Terminal windows on other desktops,
+    /// whose tab positions are unknown; once the window is on the current desktop it resolves to the selected tab.
+    /// </summary>
+    public static string ActiveTerminalId(WindowInfo window) => $"{TabApps.Terminal}:{window.HandleHex}:{TabSelector.ActiveSuffix}";
 
     private static List<TabApps.App> UnconnectedBrowsers(IReadOnlyList<WindowInfo> windows, IReadOnlyList<BrowserSession> sessions, string? app)
     {

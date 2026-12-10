@@ -288,15 +288,113 @@ public class TabCommandTests
         var (cli, _) = Scene();
         cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2); // Terminal exposes no tabs off-desktop
 
+        // Its position is unknown, so the id names "the selected tab", not tab 1.
         var list = cli.Run("tab", "list", "--app", "terminal", "--json");
-        var hidden = list.Json().GetProperty("data").EnumerateArray().Single(t => t.GetProperty("id").GetString() == "terminal:0x6002:1");
+        var hidden = list.Json().GetProperty("data").EnumerateArray().Single(t => t.GetProperty("id").GetString() == "terminal:0x6002:active");
         Assert.True(hidden.GetProperty("partial").GetBoolean());
         Assert.Contains("current desktop", list.Json().GetProperty("meta").GetProperty("warnings")[0].GetString());
 
-        var rename = cli.Run("tab", "rename", "terminal:0x6002:1", "dev server");
+        var rename = cli.Run("tab", "rename", "terminal:0x6002:active", "dev server");
         Assert.Equal(ExitCodes.Conflict, rename.ExitCode);
         Assert.Contains("vd desktop switch 2", rename.Stderr);
+        Assert.Contains("vd tab focus terminal:0x6002:active", rename.Stderr);
         Assert.Empty(cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Focusing_a_partial_terminal_entry_keeps_its_selected_tab_and_the_id_then_names_that_tab()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6002, "npm run dev", "WindowsTerminal", 2);
+
+        var focus = cli.Run("tab", "focus", "terminal:0x6002:active");
+
+        Assert.Equal(0, focus.ExitCode);
+        Assert.Equal(["switch 2", "focus-window 0x6002"], cli.Shell.Calls);
+        Assert.Empty(cli.Terminal.Calls); // selecting "tab 1" could pick a different tab than the one listed
+
+        // On its desktop now, Terminal shows the tabs: the active id resolves to the selected one, the second.
+        cli.Terminal.Tabs[0x6002] = [new(0, "PowerShell", false), new(1, "npm run dev", true)];
+        Assert.Equal(0, cli.Run("tab", "rename", "terminal:0x6002:active", "dev server").ExitCode);
+        Assert.Equal(["rename 0x6002 1 dev server"], cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void Focus_dry_run_reports_the_switch_without_doing_it()
+    {
+        var (cli, edge) = Scene();
+
+        var result = cli.Run("tab", "focus", "edge:21", "--dry-run", "--json");
+
+        Assert.Equal(0, result.ExitCode);
+        var data = result.Json().GetProperty("data");
+        Assert.True(data.GetProperty("dryRun").GetBoolean());
+        Assert.True(data.GetProperty("switchedDesktop").GetBoolean());
+        Assert.Empty(cli.Shell.Calls);
+        Assert.Empty(edge.Calls);
+    }
+
+    [Fact]
+    public void Rename_dry_run_fails_like_the_rename_when_the_tab_row_is_hidden()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.AddWindow(0x6003, "PowerShell", "WindowsTerminal", 1); // on this desktop, but no tab row
+
+        var result = cli.Run("tab", "rename", "terminal:0x6003:1", "sandbox", "--dry-run");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("Always show tabs", result.Stderr);
+        Assert.Empty(cli.Terminal.Calls);
+    }
+
+    [Fact]
+    public void An_id_two_browser_instances_share_is_ambiguous_not_both_tabs()
+    {
+        var (cli, edge) = Scene();
+        var beta = cli.Bridge.AddBrowser("edge"); // Edge Beta, or a second user-data folder: its own tab ids
+        beta.AddWindow(7, 0x5007, 3, (11, "Bank - Statements", "https://bank.example/"));
+
+        var single = cli.Run("tab", "close", "edge:11", "--yes");
+        Assert.Equal(ExitCodes.Usage, single.ExitCode);
+        Assert.Contains("same tab ids", single.Stderr);
+
+        Assert.Equal(ExitCodes.Usage, cli.Run("tab", "close", "edge:12,edge:11", "--yes").ExitCode);
+        Assert.Empty(edge.Calls);
+        Assert.Empty(beta.Calls);
+    }
+
+    [Fact]
+    public void A_failing_move_step_is_reported_next_to_the_steps_that_worked()
+    {
+        var (cli, _) = Scene();
+        cli.Shell.Refusing.Add(0x6001);
+
+        var result = cli.Run("tab", "move", "terminal:0x6001:1,terminal:0x6001:2,edge:21,edge:22", "Mail", "--json");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        var json = result.Json();
+        Assert.False(json.GetProperty("ok").GetBoolean());
+        Assert.Equal("0x5002", json.GetProperty("data").GetProperty("moves")[0].GetProperty("window").GetString());
+        Assert.Equal("0x6001", json.GetProperty("data").GetProperty("failed")[0].GetProperty("move").GetProperty("window").GetString());
+        Assert.Contains("cannot be moved", json.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(["move-window 0x5002 3"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void A_new_window_is_not_guessed_when_another_untitled_one_appears_at_the_same_time()
+    {
+        var (cli, edge) = Scene();
+        edge.AfterMove = () =>
+        {
+            cli.Shell.RetitleWindow(0x9000, "Untitled - Microsoft Edge");
+            cli.Shell.AddWindow(0x9100, "Something else - Microsoft Edge", "msedge", 1);
+        };
+
+        var result = cli.Run("tab", "move", "edge:12", "Mail");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("could not find that window", result.Stderr);
+        Assert.Empty(cli.Shell.Calls);
     }
 
     [Fact]

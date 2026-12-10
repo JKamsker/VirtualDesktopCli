@@ -86,6 +86,66 @@ public class OutputContractTests
     }
 
     [Fact]
+    public void A_mistyped_flag_is_a_usage_error_and_changes_nothing()
+    {
+        var cli = new CliHarness();
+
+        var human = cli.Run("desktop", "switch", "Mail", "--dryrun");
+        Assert.Equal(ExitCodes.Usage, human.ExitCode);
+        Assert.Contains("dryrun", human.Stderr);
+        Assert.Contains("hint:", human.Stderr);
+
+        var json = cli.Run("window", "move", "active", "Mail", "--folow", "--json");
+        Assert.Equal(ExitCodes.Usage, json.ExitCode);
+        Assert.Equal("usage", json.Json().GetProperty("error").GetProperty("kind").GetString());
+
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Every_example_in_the_help_parses_with_strict_parsing()
+    {
+        var result = new CliHarness { ValidateExamples = true }.Run("desktop", "list");
+
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("tab", "list", "--group-by", "domain")]
+    [InlineData("tab", "move", "domain:atlassian.net", "Mail", "--all", "--dry-run")]
+    [InlineData("window", "list", "proc:code", "--json")]
+    [InlineData("desktop", "create", "--name", "Work", "--switch", "--dry-run")]
+    [InlineData("tab", "rename", "terminal:0x6001:2", "sandbox dev server", "--dry-run")]
+    [InlineData("tab", "focus", "terminal:0x6001:active", "--dry-run")]
+    [InlineData("setup", "edge", "firefox", "--dry-run")]
+    [InlineData("window", "unpin", "proc:spotify", "--app", "--dry-run")]
+    public void Documented_command_lines_parse(params string[] args)
+    {
+        var result = new CliHarness().Run(args);
+
+        // Selectors may find nothing in the fake shell; what matters is that the flags are known.
+        Assert.DoesNotContain("Unknown option", result.Stderr);
+        Assert.DoesNotContain("Unexpected", result.Stderr);
+        Assert.Contains(result.ExitCode, new[] { 0, ExitCodes.NotFound, ExitCodes.Conflict });
+    }
+
+    [Fact]
+    public void Doctor_exits_6_but_still_reports_when_vd_cannot_manage_desktops()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Broken = true;
+
+        var human = cli.Run("doctor");
+        Assert.Equal(ExitCodes.Conflict, human.ExitCode);
+        Assert.Contains("cannot manage virtual desktops", human.Stdout);
+
+        var json = cli.Run("doctor", "--json").Json();
+        Assert.False(json.GetProperty("ok").GetBoolean());
+        Assert.False(json.GetProperty("data").GetProperty("healthy").GetBoolean());
+        Assert.Equal("unsupported", json.GetProperty("error").GetProperty("kind").GetString());
+    }
+
+    [Fact]
     public void Warnings_go_to_meta_in_json_mode()
     {
         var result = new CliHarness().Run("window", "move", "proc:Spotify", "1", "--json");

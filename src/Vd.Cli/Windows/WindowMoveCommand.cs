@@ -25,9 +25,19 @@ public sealed class WindowMoveSettings : MutatingSettings
     public bool Follow { get; set; }
 }
 
+/// <summary>A window a multi-window command could not change, and why.</summary>
+public sealed record FailedWindowView(WindowView Window, string Reason);
+
 public sealed class WindowMoveCommand(IVirtualDesktopShell shell, CliRuntime runtime) : Command<WindowMoveSettings>
 {
-    public sealed record Result(string Action, bool DryRun, WindowDesktopRef Desktop, IReadOnlyList<WindowView> Moved, IReadOnlyList<WindowView> Skipped, bool Followed);
+    public sealed record Result(
+        string Action,
+        bool DryRun,
+        WindowDesktopRef Desktop,
+        IReadOnlyList<WindowView> Moved,
+        IReadOnlyList<WindowView> Skipped,
+        bool Followed,
+        IReadOnlyList<FailedWindowView> Failed);
 
     public override int Execute(CommandContext context, WindowMoveSettings settings, CancellationToken cancellationToken)
     {
@@ -37,37 +47,69 @@ public sealed class WindowMoveCommand(IVirtualDesktopShell shell, CliRuntime run
 
         var skipped = windows.Where(w => w.IsOnAllDesktops).ToList();
         foreach (var w in skipped)
-            runtime.Warn($"Skipped {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': it is pinned to all desktops. Run 'vd window unpin' first.");
+            runtime.Warn($"Skipped {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': {WindowFormat.UnpinHint(w)}");
 
         var toMove = windows.Except(skipped).ToList();
         var target = new WindowDesktopRef(desktop.Number, desktop.Id, desktop.Name);
-        var result = new Result("window.move", settings.DryRun, target, toMove.Select(WindowView.From).ToList(),
-            skipped.Select(WindowView.From).ToList(), settings.Follow && !settings.DryRun);
+        var where = $"desktop {DesktopFormat.Label(desktop)}";
 
         if (toMove.Count == 0)
             throw CliException.Conflict("Nothing to move: every matching window is pinned to all desktops.");
 
         if (settings.DryRun)
         {
-            runtime.Done(result, $"[grey]dry run:[/] would move {WindowFormat.Subject(toMove)} to desktop {DesktopFormat.Label(desktop)}"
+            runtime.Done(new Result("window.move", true, target, toMove.Select(WindowView.From).ToList(), skipped.Select(WindowView.From).ToList(), false, []),
+                $"[grey]dry run:[/] would move {WindowFormat.Subject(toMove)} to {where}"
                 + (settings.Follow ? " and switch to it" : string.Empty) + WindowFormat.Itemize(toMove));
             return ExitCodes.Success;
         }
 
+        // One window refusing (elevated, system) must not hide what already moved, nor strand the user elsewhere.
         var origin = shell.CurrentDesktopId();
-        foreach (var w in toMove)
+        var moved = new List<WindowInfo>();
+        var failed = new List<(WindowInfo Window, CliException Error)>();
+        var followed = false;
+        try
         {
-            runtime.Trace($"moving {w.HandleHex} ({w.ProcessName}) to desktop {desktop.Number}");
-            shell.MoveWindow(w.Handle, desktop.Id);
+            foreach (var w in toMove)
+            {
+                runtime.Trace($"moving {w.HandleHex} ({w.ProcessName}) to desktop {desktop.Number}");
+                try
+                {
+                    shell.MoveWindow(w.Handle, desktop.Id);
+                    moved.Add(w);
+                }
+                catch (CliException ex)
+                {
+                    failed.Add((w, ex));
+                }
+            }
+
+            followed = settings.Follow && moved.Count > 0;
+            if (followed && !desktop.IsCurrent)
+                shell.SwitchToDesktop(desktop.Id, animate: true);
+        }
+        finally
+        {
+            if (!followed)
+                shell.ReturnTo(origin);
         }
 
-        if (settings.Follow && !desktop.IsCurrent)
-            shell.SwitchToDesktop(desktop.Id, animate: true);
-        else if (!settings.Follow)
-            shell.ReturnTo(origin);
+        if (moved.Count == 0)
+            throw failed[0].Error;
 
-        runtime.Done(result, $"Moved {WindowFormat.Subject(toMove)} to desktop {DesktopFormat.Label(desktop)}"
-            + WindowFormat.Itemize(toMove));
-        return ExitCodes.Success;
+        var result = new Result("window.move", false, target, moved.Select(WindowView.From).ToList(), skipped.Select(WindowView.From).ToList(),
+            followed, failed.Select(f => new FailedWindowView(WindowView.From(f.Window), f.Error.Message)).ToList());
+        var summary = $"Moved {WindowFormat.Subject(moved)} to {where}" + WindowFormat.Itemize(moved);
+        if (failed.Count == 0)
+        {
+            runtime.Done(result, summary);
+            return ExitCodes.Success;
+        }
+
+        foreach (var (w, error) in failed)
+            runtime.Warn($"Did not move {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': {error.Message}");
+        return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
+            $"{failed.Count} of {toMove.Count} windows did not move."));
     }
 }

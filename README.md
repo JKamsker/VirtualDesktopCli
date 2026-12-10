@@ -42,8 +42,8 @@ git push origin v0.2.0
 ```
 
 The same workflow then:
-1. Stamps the version into the extension manifests.
-2. Signs the Firefox add-on, if `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. These are free API keys from addons.mozilla.org; the add-on is signed as unlisted, with no public listing.
+1. Stamps the version into the extension manifests. Browsers only take dotted numbers, and addons.mozilla.org signs each version once, so a prerelease tag gets a unique number just below its release: `v1.2.3-beta.1` stamps `1.2.2.<run number>` (`v1.2.0-…` stamps `1.1.65535.<run>`).
+2. Signs the Firefox add-on for stable tags, if `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets exist. These are free API keys from addons.mozilla.org; the add-on is signed as unlisted, with no public listing. Prereleases are not signed.
 3. Packs, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
 4. Creates a GitHub release with:
    - the `.nupkg`
@@ -91,9 +91,9 @@ vd
 |---|---|
 | `DESKTOP` | 1-based number · GUID · `current` `next` `prev` `first` `last` · exact name · unique part of a name |
 | `WINDOW` | `active` (foreground window) · handle `0x1A2B` or decimal · `pid:1234` · `proc:chrome` · `title:Inbox` · any other text = title contains |
-| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`), or several ids separated by commas (`edge:1,edge:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
+| `TAB` | `active` (active tab of the foreground window) · id from `vd tab list` (`edge:123`, `terminal:0x1A2B:2`, `terminal:0x1A2B:active` = that window's selected tab), or several ids separated by commas (`edge:1,edge:2`) · `domain:github.com` (includes subdomains) · `url:TEXT` · `title:TEXT` · `group:NAME` (browser tab group) · `window:0x1A2B` (every tab of that window) · any other text = title or URL contains |
 
-If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. If a `WINDOW` or `TAB` selector matches several items, the commands that change something refuse unless you pass `--all`.
+If a name or part of a name matches more than one desktop, you get a usage error (exit 2), not a guess. The same goes for a tab id that two instances of one browser share (Edge and Edge Beta, or two user-data folders, number their tabs independently): select such a tab by `title:` or `url:`. If a `WINDOW` or `TAB` selector matches several items, the commands that change something refuse unless you pass `--all`.
 
 The keywords win over names. A desktop literally named `next` has to be addressed by its number.
 
@@ -110,7 +110,7 @@ Windows can only move whole windows between desktops. To move a tab, `vd` asks t
 | Windows Terminal | UI Automation (no setup) | ✓ | whole window only | ✓ | – | ✓ |
 
 **Windows Terminal specifics:**
-- **Tabs on other desktops:** Terminal only shows its tabs to other programs while the window is on the current desktop. For Terminal windows elsewhere, `vd tab list` shows the active tab, marked `(+hidden?)` (`"partial": true` in JSON).
+- **Tabs on other desktops:** Terminal only shows its tabs to other programs while the window is on the current desktop. For Terminal windows elsewhere, `vd tab list` shows the active tab, marked `(+hidden?)` (`"partial": true` in JSON). Its position is unknown, so its id is `terminal:0x1A2B:active`, meaning "whichever tab is selected": `vd tab focus` on it switches to the desktop and brings the window up without changing the selection, and afterwards the same id resolves to that selected tab (for example in `vd tab rename`).
 - **Renaming** goes through the tab's own *Rename tab* menu: `vd tab rename terminal:0x1A2B:2 "sandbox dev server"`. `--clear` gives the title back to the shell.
 - **Reading:** `vd tab show <tab> --content` shows the tab's last lines, i.e. its folder and recent commands. To read a background tab, `vd` selects it for a moment and then restores the previous selection.
 - **Off-desktop windows:** renaming or reading a tab in a window on another desktop asks you to switch to that desktop first.
@@ -154,7 +154,7 @@ To use it, copy the folder to `~/.claude/skills/`, then ask Claude to "sort my d
 
 ## Flags, environment and precedence
 
-All flags come **after** the command (`vd desktop list --json`, not `vd --json desktop list`). This is a Spectre.Console.Cli constraint.
+All flags come **after** the command (`vd desktop list --json`, not `vd --json desktop list`). This is a Spectre.Console.Cli constraint. An unknown flag is a usage error (exit 2), so a typo like `--dryrun` never runs the command for real.
 
 | Flag | Where | Meaning |
 |---|---|---|
@@ -163,7 +163,7 @@ All flags come **after** the command (`vd desktop list --json`, not `vd --json d
 | `-q`, `--quiet` | all | No status chatter, no prompts. Mutations succeed silently |
 | `--verbose` | all | Diagnostic detail on stderr |
 | `--no-color` | all | Plain output. `NO_COLOR` is honored too |
-| `--dry-run` | mutating | Print the plan and exit. Changes nothing, never prompts |
+| `--dry-run` | mutating (and `tab focus`) | Print the plan and exit. Changes nothing, never prompts |
 | `-y`, `--yes` | `desktop remove`, `tab close` | Confirm without prompting |
 | `-h`, `--help` / `-v`, `--version` | all / root | Print to stdout, exit 0 |
 
@@ -186,7 +186,7 @@ There is no config file: everything `vd` needs is read live from the shell.
 }
 ```
 
-On failure, `ok` is `false`, `data` is `null`, and `error` is `{ "kind", "message", "hint", "exitCode" }`. In JSON mode, warnings go to `meta.warnings` instead of stderr. Within v1, fields are only ever added.
+On failure, `ok` is `false`, `data` is `null`, and `error` is `{ "kind", "message", "hint", "exitCode" }`. Two failures still carry `data`: a command that changes several things and got only part of the way (`data` lists what changed, `data.failed` what did not and why), and `vd doctor` reporting an unhealthy machine (`data` is the full report). In JSON mode, warnings go to `meta.warnings` instead of stderr. Within v1, fields are only ever added.
 
 Mutating commands return `data.action` (for example `desktop.remove`) and `data.dryRun`, plus details specific to the action.
 
@@ -206,7 +206,7 @@ Mutating commands return `data.action` (for example `desktop.remove`) and `data.
 | 1 | Shell call failed or unexpected error (a diagnostic log is written), or the browser extension failed or did not answer | `shell_error`, `internal`, `browser_error` |
 | 2 | Usage error, ambiguous selector, or confirmation required but not possible | `usage`, `interaction_required` |
 | 5 | Desktop, window or file not found | `not_found` |
-| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported | `conflict`, `unsupported` |
+| 6 | Precondition failed: only one desktop left, window refuses to move, Windows build unsupported, `vd doctor` found vd cannot work here | `conflict`, `unsupported` |
 | 10 | Cancelled (declined the prompt, Ctrl+C) | `cancelled` |
 
 ## Errors and diagnostics

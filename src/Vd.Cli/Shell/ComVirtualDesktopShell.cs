@@ -164,13 +164,23 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
     private static void Call(Action action, string? message = null) =>
         Call<object?>(() => { action(); return null; }, message);
 
-    private static T Call<T>(Func<T> func, string? message = null)
+    /// <summary>
+    /// Maps COM failures to classified errors. Besides COMException, the runtime turns E_ACCESSDENIED,
+    /// E_INVALIDARG and E_NOTIMPL into UnauthorizedAccessException, ArgumentException and NotImplementedException.
+    /// </summary>
+    internal static T Call<T>(Func<T> func, string? message = null)
     {
         try
         {
             return func();
         }
-        catch (COMException ex)
+        catch (UnauthorizedAccessException ex)
+        {
+            // Typically a window of an elevated app, which a normal vd may not touch.
+            throw CliException.Conflict(
+                $"{message ?? "Virtual desktop shell call failed."} Access was denied.", WindowMover.ElevatedHint, ex);
+        }
+        catch (Exception ex) when (ex is ExternalException or ArgumentException or NotImplementedException)
         {
             throw CliException.Shell(
                 $"{message ?? "Virtual desktop shell call failed."} (HRESULT 0x{ex.HResult:X8})", ShellHint, ex);

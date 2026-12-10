@@ -137,6 +137,67 @@ public class MutationTests
     }
 
     [Fact]
+    public void A_window_that_refuses_to_move_is_reported_next_to_the_ones_that_moved()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Refusing.Add(0x300);
+
+        var human = cli.Run("window", "move", "proc:code", "Mail", "--all");
+        Assert.Equal(ExitCodes.Conflict, human.ExitCode);
+        Assert.Contains("Moved", human.Stdout);
+        Assert.Contains("0x300 cannot be moved", human.Stderr);
+        Assert.Equal(["move-window 0x200 3"], cli.Shell.Calls);
+
+        var json = cli.Run("window", "move", "proc:code", "Work", "--all", "--json").Json();
+        Assert.False(json.GetProperty("ok").GetBoolean());
+        Assert.Equal("0x200", json.GetProperty("data").GetProperty("moved")[0].GetProperty("handle").GetString());
+        Assert.Equal("0x300", json.GetProperty("data").GetProperty("failed")[0].GetProperty("window").GetProperty("handle").GetString());
+        Assert.Equal("conflict", json.GetProperty("error").GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public void A_single_window_that_refuses_to_move_is_a_plain_error()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Refusing.Add(0x200);
+
+        var result = cli.Run("window", "move", "0x200", "Mail");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("cannot be moved", result.Stderr);
+        Assert.Empty(cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Pinning_several_windows_reports_the_ones_that_failed()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Refusing.Add(0x300);
+
+        var result = cli.Run("window", "pin", "proc:code", "--all");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("Pinned", result.Stdout);
+        Assert.Equal(["pin 0x200"], cli.Shell.Calls);
+    }
+
+    [Fact]
+    public void Unpinning_only_the_window_of_an_app_pinned_window_is_refused_with_the_app_hint()
+    {
+        var cli = new CliHarness();
+        cli.Shell.AppPin(0x200);
+
+        var unpin = cli.Run("window", "unpin", "0x200");
+        Assert.Equal(ExitCodes.Conflict, unpin.ExitCode);
+        Assert.Contains("vd window unpin 0x200 --app", unpin.Stderr);
+        Assert.Empty(cli.Shell.Calls);
+
+        var move = cli.Run("window", "move", "0x200", "Mail", "--json");
+        Assert.Equal(ExitCodes.Conflict, move.ExitCode);
+        Assert.Contains("vd window unpin 0x200 --app", move.Json().GetProperty("meta").GetProperty("warnings")[0].GetString());
+    }
+
+    [Fact]
     public void Quiet_mutation_succeeds_silently()
     {
         var cli = new CliHarness();

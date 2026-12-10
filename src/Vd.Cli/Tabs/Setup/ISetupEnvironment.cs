@@ -25,6 +25,9 @@ public interface ISetupEnvironment
     /// <summary>This vd's version; names the host copy's folder.</summary>
     string Version { get; }
 
+    /// <summary>The code page cmd.exe reads the host launcher in (the system's OEM code page).</summary>
+    int ConsoleCodePage { get; }
+
     /// <summary>Stops a native host process (it reported its own id) so the browser starts the new copy.</summary>
     void StopHost(int processId);
 
@@ -68,6 +71,9 @@ internal sealed partial class SystemSetupEnvironment : ISetupEnvironment
     }
 
     public string Version => Common.CliVersion.Current;
+
+    // Not CultureInfo's OEMCodePage: vd runs with invariant globalization, which always reports 437.
+    public int ConsoleCodePage => (int)GetOEMCP();
 
     public void StopHost(int processId)
     {
@@ -173,6 +179,9 @@ internal sealed partial class SystemSetupEnvironment : ISetupEnvironment
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseClipboard();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetOEMCP();
 
     [LibraryImport("kernel32.dll")]
     private static partial nint GlobalAlloc(uint flags, nuint bytes);

@@ -36,6 +36,9 @@ internal sealed class PipeTabBridge(CliRuntime runtime) : ITabBridge
             }
             catch (CliException ex)
             {
+                if (IsBlockedByElevation(ex, Environment.IsPrivilegedProcess))
+                    runtime.Warn(ElevatedWarning);
+
                 // A host that is shutting down leaves its pipe name around for a moment.
                 runtime.Trace($"tab bridge: skipping {pipe}: {ex.Message}");
             }
@@ -43,6 +46,16 @@ internal sealed class PipeTabBridge(CliRuntime runtime) : ITabBridge
 
         return connections;
     }
+
+    public const string ElevatedWarning =
+        "vd runs elevated (as administrator) and cannot talk to the browser extension; run it from a normal terminal.";
+
+    /// <summary>
+    /// The pipes only accept their owner. An elevated vd's token is owned by the Administrators group,
+    /// so the owner check fails even for the same user; that is not a missing extension.
+    /// </summary>
+    internal static bool IsBlockedByElevation(CliException error, bool elevated) =>
+        elevated && error.InnerException is UnauthorizedAccessException;
 
     private sealed class PipeConnection(string pipe, HostInfo info) : IBrowserConnection
     {

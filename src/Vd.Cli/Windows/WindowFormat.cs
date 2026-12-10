@@ -45,6 +45,14 @@ public static class WindowFormat
     public static string Itemize(IReadOnlyList<WindowInfo> windows) =>
         windows.Count == 1 ? string.Empty : ":" + string.Concat(windows.Select(w => "\n  " + Label(w)));
 
+    /// <summary>
+    /// What to run so a window stays on one desktop. An app-pinned window only lets go through its app:
+    /// unpinning the window alone changes nothing.
+    /// </summary>
+    public static string UnpinHint(WindowInfo w) => w.IsAppPinned
+        ? $"Its app is pinned to all desktops. Run 'vd window unpin {w.HandleHex} --app' first."
+        : $"It is pinned to all desktops. Run 'vd window unpin {w.HandleHex}' first.";
+
     public static string DesktopColumn(WindowInfo w) => w switch
     {
         { IsAppPinned: true } => "[blue]all (app)[/]",

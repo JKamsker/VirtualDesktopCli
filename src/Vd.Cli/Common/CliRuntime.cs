@@ -53,11 +53,14 @@ public sealed class CliRuntime
         Trace($"output mode: {Mode.ToString().ToLowerInvariant()} (from {ModeSource})");
     }
 
-    /// <summary>Primary result: JSON envelope, or the human renderer on stdout.</summary>
-    public void Emit(object data, Action<IAnsiConsole> renderHuman)
+    /// <summary>
+    /// Primary result: JSON envelope, or the human renderer on stdout. With <paramref name="error"/>, the
+    /// envelope reports a failure (<c>ok=false</c>) that still carries <paramref name="data"/>.
+    /// </summary>
+    public void Emit(object data, Action<IAnsiConsole> renderHuman, JsonError? error = null)
     {
         if (IsJson)
-            WriteEnvelope(new JsonEnvelope(true, data, null, Meta(null)));
+            WriteEnvelope(new JsonEnvelope(error is null, data, error, Meta(null)));
         else
             renderHuman(Out);
     }
@@ -69,6 +72,28 @@ public sealed class CliRuntime
             if (!Quiet)
                 console.MarkupLine(summaryMarkup);
         });
+
+    /// <summary>
+    /// Some steps of a multi-step change failed after others succeeded: report what was done (JSON: data
+    /// plus the error; human: the summary on stdout, the error on stderr) and return the error's exit code.
+    /// </summary>
+    public int DonePartially(object data, string summaryMarkup, CliException error)
+    {
+        Emit(data, console =>
+        {
+            if (!Quiet)
+                console.MarkupLine(summaryMarkup);
+        }, new JsonError(error.Kind, error.Message, error.Hint, error.ExitCode));
+
+        if (!IsJson)
+        {
+            Err.MarkupLineInterpolated($"[red]error:[/] {error.Message}");
+            if (error.Hint is not null)
+                Err.MarkupLineInterpolated($"[grey]hint:[/] {error.Hint}");
+        }
+
+        return error.ExitCode;
+    }
 
     public void Fail(JsonError error, string? diagnosticLog) =>
         WriteEnvelope(new JsonEnvelope(false, null, error, Meta(diagnosticLog)));

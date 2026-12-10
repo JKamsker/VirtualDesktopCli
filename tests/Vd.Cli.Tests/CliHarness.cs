@@ -38,6 +38,9 @@ internal sealed class CliHarness
     /// <summary>Simulates stdin/stderr being terminals. False by default, like CI.</summary>
     public bool CanPrompt { get; init; }
 
+    /// <summary>Makes the app parse every example in the command tree first, so a stale example fails the run.</summary>
+    public bool ValidateExamples { get; init; }
+
     public CliResult Run(params string[] args)
     {
         var stdout = new TestConsole().Width(200);
@@ -58,6 +61,8 @@ internal sealed class CliHarness
         {
             Program.Configure(config, runtime);
             config.Settings.Console = stdout;
+            if (ValidateExamples)
+                config.ValidateExamples();
         });
 
         var exitCode = app.Run(args);

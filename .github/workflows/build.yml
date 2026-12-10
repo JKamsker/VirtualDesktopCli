@@ -17,11 +17,6 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      # Optional: API keys from addons.mozilla.org > Developer Hub > Manage API Keys.
-      # With them, tag builds sign the Firefox add-on so users can install it permanently.
-      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
     steps:
       - uses: actions/checkout@v7
 
@@ -30,16 +25,44 @@ jobs:
           global-json-file: global.json
 
       - name: Version
+        # Context values reach the script as environment variables, never pasted into its source.
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # v1.2.3 tag -> 1.2.3; otherwise keep the csproj version.
-          $version = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}'.TrimStart('v') } else { '' }
-          $arg = if ($version) { "-p:Version=$version" } else { '' }
-          "VERSION_ARG=$arg" >> $env:GITHUB_ENV
+          # v1.2.3 tag -> 1.2.3; otherwise keep the csproj version. Only plain versions are accepted,
+          # because the value ends up in command lines and file names.
+          $version = ''
+          if ($env:REF_TYPE -eq 'tag') {
+            $version = $env:REF_NAME.TrimStart('v')
+            if (-not ($version -match '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$')) {
+              throw "Tag '$env:REF_NAME' is not a version like v1.2.3 or v1.2.3-beta.1."
+            }
+            [int]$major = $Matches[1]; [int]$minor = $Matches[2]; [int]$patch = $Matches[3]; $pre = $Matches[4]
+          }
+          "VD_VERSION=$version" >> $env:GITHUB_ENV
           "VERSION_LABEL=$(if ($version) { $version } else { 'dev' })" >> $env:GITHUB_ENV
 
-          # Browsers only accept dotted numbers, so a v1.2.3-beta.1 tag stamps 1.2.3 into the extension.
+          # Extension version. Browsers accept up to four dotted numbers (each at most 65535), and
+          # addons.mozilla.org signs each version only once. A stable tag v1.2.3 stamps 1.2.3. A prerelease
+          # must not use that number too, so it stamps a version just below it, unique per workflow run:
+          #   v1.2.3-beta.1 -> 1.2.2.<run>        (patch > 0)
+          #   v1.2.0-beta.1 -> 1.1.65535.<run>    (minor > 0)
+          #   v1.0.0-beta.1 -> 0.65535.65535.<run>
+          # That sorts after the previous release and earlier prereleases, and before the final 1.2.3.
           if ($version) {
-            $numeric = $version.Split('-')[0]
+            $numeric = "$major.$minor.$patch"
+            if ($pre) {
+              $run = [int]$env:RUN_NUMBER
+              if ($run -gt 65535) { throw "Run number $run does not fit into an extension version part." }
+              $below = if ($patch -gt 0) { "$major.$minor.$($patch - 1)" }
+                elseif ($minor -gt 0) { "$major.$($minor - 1).65535" }
+                elseif ($major -gt 0) { "$($major - 1).65535.65535" }
+                else { throw "A prerelease of 0.0.0 has no extension version below it." }
+              $numeric = "$below.$run"
+            }
+            Write-Host "Extension version: $numeric"
             foreach ($file in 'extension/manifest.chromium.json', 'extension/manifest.firefox.json') {
               (Get-Content $file -Raw) -replace '"version": "[^"]+"', "`"version`": `"$numeric`"" | Set-Content $file -NoNewline
             }
@@ -60,8 +83,24 @@ jobs:
             Compress-Archive -Path "$dir/*" -DestinationPath "artifacts/vd-tabs-$flavor.zip" -Force
           }
 
+      # Optional: API keys from addons.mozilla.org > Developer Hub > Manage API Keys. With them, stable
+      # tags sign the Firefox add-on so users can install it permanently. Prereleases are not signed:
+      # every signed version stays on addons.mozilla.org for good, and signing must never block a beta.
+      # A step's `if` cannot read secrets, so this step only reports whether the keys exist; the secrets
+      # are given to the two steps that need them and to nothing else.
+      - name: Check for AMO keys
+        id: amo
+        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+        run: |
+          if ($env:AMO_JWT_ISSUER) { "configured=true" >> $env:GITHUB_OUTPUT }
+
       - name: Sign Firefox add-on
-        if: github.ref_type == 'tag' && env.AMO_JWT_ISSUER != ''
+        if: steps.amo.outputs.configured == 'true'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           npx --yes web-ext@8 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed `
             --api-key $env:AMO_JWT_ISSUER --api-secret $env:AMO_JWT_SECRET
@@ -70,20 +109,26 @@ jobs:
           Copy-Item $xpi extension/vd-tabs-firefox.xpi
           Copy-Item $xpi artifacts/vd-tabs-firefox.xpi
 
+      # $versionArg is $null without a tag, and PowerShell then passes no argument at all.
       - name: Build
-        run: dotnet build -c Release ${{ env.VERSION_ARG }}
+        run: |
+          $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
+          dotnet build -c Release $versionArg
 
       - name: Test
         run: dotnet test -c Release --no-build
 
       - name: Pack
-        run: dotnet pack src/Vd.Cli -c Release --no-build ${{ env.VERSION_ARG }} -o artifacts
+        run: |
+          $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
+          dotnet pack src/Vd.Cli -c Release --no-build $versionArg -o artifacts
 
       - name: Standalone builds
         run: |
           # Self-contained single-file vd.exe (no .NET install needed), with the extension folder next to it.
+          $versionArg = if ($env:VD_VERSION) { "-p:Version=$env:VD_VERSION" }
           foreach ($rid in 'win-x64', 'win-arm64') {
-            dotnet publish src/Vd.Cli -c Release -r $rid --self-contained ${{ env.VERSION_ARG }} `
+            dotnet publish src/Vd.Cli -c Release -r $rid --self-contained $versionArg `
               -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o "publish/$rid"
             Compress-Archive -Path "publish/$rid/*" -DestinationPath "artifacts/vd-$env:VERSION_LABEL-$rid.zip" -Force
           }
@@ -123,6 +168,8 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<'EOF'
           ## Install
@@ -135,10 +182,10 @@ jobs:
           ## Browser extension
 
           - `vd-tabs-chromium.zip` — Edge, Chrome, Brave: unzip, then *Load unpacked* (Developer mode), or let `vd setup` guide you.
-          - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (only present when signing is configured).
+          - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (stable releases only, when signing is configured).
           - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`.
           EOF
           # v1.2.3-beta.1 style tags become pre-releases.
-          prerelease=$([[ "${{ github.ref_name }}" == *-* ]] && echo "--prerelease" || true)
-          gh release create "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" --notes-file notes.md --generate-notes $prerelease
+          prerelease=$([[ "$TAG" == *-* ]] && echo "--prerelease" || true)
+          gh release create "$TAG" artifacts/* --repo "$REPO" \
+            --title "$TAG" --notes-file notes.md --generate-notes $prerelease

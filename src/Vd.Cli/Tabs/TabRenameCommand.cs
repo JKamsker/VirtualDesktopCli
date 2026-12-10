@@ -51,6 +51,11 @@ public sealed class TabRenameCommand(IVirtualDesktopShell shell, TabCatalog cata
         }
 
         TerminalReach.Ensure(tab, shell);
+
+        // Reading the tab row is harmless, so a dry run fails the same way the rename would.
+        if (terminal.GetTabs(tab.Window!.Handle).Count == 0)
+            throw TerminalReach.HiddenTabRow();
+
         var title = settings.Clear ? null : settings.Title!.Trim();
         var result = new Result("tab.rename", settings.DryRun, TabView.From(tab), tab.Title, title);
         var change = title is null ? "remove the custom title of" : $"rename";

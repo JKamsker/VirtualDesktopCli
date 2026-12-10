@@ -33,11 +33,18 @@ public sealed class CliException(string kind, int exitCode, string message, stri
     public static CliException NotFound(string message, string? hint = null) =>
         new("not_found", ExitCodes.NotFound, message, hint);
 
-    public static CliException Conflict(string message, string? hint = null) =>
-        new("conflict", ExitCodes.Conflict, message, hint);
+    public static CliException Conflict(string message, string? hint = null, Exception? inner = null) =>
+        new("conflict", ExitCodes.Conflict, message, hint, inner);
 
     public static CliException Unsupported(string message, string? hint = null) =>
         new("unsupported", ExitCodes.Conflict, message, hint);
+
+    /// <summary>
+    /// The error for a multi-step change where some steps failed: the only failure itself, or a summary
+    /// of several that keeps the first one's kind, exit code and hint.
+    /// </summary>
+    public static CliException Partial(IReadOnlyList<CliException> failures, string summary) =>
+        failures.Count == 1 ? failures[0] : new(failures[0].Kind, failures[0].ExitCode, summary, failures[0].Hint);
 
     public static CliException Cancelled(string message = "Cancelled.") =>
         new("cancelled", ExitCodes.Cancelled, message);

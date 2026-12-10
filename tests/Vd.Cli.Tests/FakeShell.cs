@@ -27,11 +27,19 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public nint Foreground { get; set; } = 0x200;
 
+    /// <summary>Windows that refuse to move or be pinned, like elevated or system windows.</summary>
+    public HashSet<nint> Refusing { get; } = [];
+
+    /// <summary>The desktop API fails, as when explorer restarted or the build changed the interface.</summary>
+    public bool Broken { get; set; }
+
     public static Guid Id(int n) => new($"00000000-0000-0000-0000-{n:D12}");
 
-    public IReadOnlyList<DesktopInfo> GetDesktops() => _desktops
-        .Select((d, i) => new DesktopInfo(i + 1, d.Id, d.Name, d.Name ?? $"Desktop {i + 1}", d.Id == _current, null))
-        .ToList();
+    public IReadOnlyList<DesktopInfo> GetDesktops() => Broken
+        ? throw CliException.Shell("Virtual desktop shell call failed. (HRESULT 0x80004005)", null, new InvalidOperationException())
+        : _desktops
+            .Select((d, i) => new DesktopInfo(i + 1, d.Id, d.Name, d.Name ?? $"Desktop {i + 1}", d.Id == _current, null))
+            .ToList();
 
     public DesktopInfo CreateDesktop(string? name)
     {
@@ -81,14 +89,25 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public void MoveWindow(nint handle, Guid desktopId)
     {
+        Refuse(handle);
         _windows.Single(w => w.Handle == handle).Desktop = desktopId;
         Calls.Add($"move-window 0x{(long)handle:X} {Number(desktopId)}");
     }
 
     public void SetWindowPinned(nint handle, bool pinned)
     {
+        Refuse(handle);
         _windows.Single(w => w.Handle == handle).Pinned = pinned;
         Calls.Add($"{(pinned ? "pin" : "unpin")} 0x{(long)handle:X}");
+    }
+
+    /// <summary>Shows every window of this window's app on all desktops (only set up by tests).</summary>
+    public void AppPin(nint handle) => _windows.Single(w => w.Handle == handle).AppPinned = true;
+
+    private void Refuse(nint handle)
+    {
+        if (Refusing.Contains(handle))
+            throw CliException.Conflict($"Window 0x{(long)handle:X} cannot be moved between desktops.", "Some system and elevated windows refuse desktop moves.");
     }
 
     public void SetAppPinned(nint handle, bool pinned) =>
@@ -113,15 +132,16 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     private WindowInfo ToInfo(FakeWindow w)
     {
-        var desktop = w.Pinned ? null : GetDesktops().FirstOrDefault(d => d.Id == w.Desktop);
+        var desktop = w.Pinned || w.AppPinned ? null : GetDesktops().FirstOrDefault(d => d.Id == w.Desktop);
         return new WindowInfo(w.Handle, w.Title, w.ProcessId, w.Process, null,
-            desktop?.Id, desktop?.Number, desktop?.Name, w.Pinned, false);
+            desktop?.Id, desktop?.Number, desktop?.Name, w.Pinned, w.AppPinned);
     }
 
     private sealed record FakeWindow(nint Handle, string Title, int ProcessId, string Process, Guid? DesktopId, bool Pinned = false)
     {
         public Guid? Desktop { get; set; } = DesktopId;
         public bool Pinned { get; set; } = Pinned;
+        public bool AppPinned { get; set; }
         public WindowFrame? Frame { get; init; } = new(0, 0, 800, 600, 96);
     }
 }

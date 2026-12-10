@@ -15,4 +15,9 @@ public static class TerminalReach
             $"{TabInfo.PartialReason}, and {tab.Id} is on desktop {window.DesktopNumber}.",
             $"Run 'vd desktop switch {window.DesktopNumber}' (or 'vd tab focus {tab.Id}'), then try again.");
     }
+
+    /// <summary>Renaming goes through the tab's menu, which a window with a hidden tab row does not have.</summary>
+    public static CliException HiddenTabRow() => CliException.Unsupported(
+        "This Terminal window hides its tab row, so its tab has no menu to rename it with.",
+        "Turn on 'Always show tabs' in Terminal's settings (Appearance).");
 }

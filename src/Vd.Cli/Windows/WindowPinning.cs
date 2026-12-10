@@ -23,36 +23,89 @@ public sealed class WindowPinSettings : MutatingSettings
 /// <summary>Shared by <c>window pin</c> and <c>window unpin</c>.</summary>
 public sealed class WindowPinning(IVirtualDesktopShell shell, CliRuntime runtime)
 {
-    public sealed record Result(string Action, bool DryRun, string Scope, IReadOnlyList<WindowView> Windows);
+    public sealed record Result(
+        string Action,
+        bool DryRun,
+        string Scope,
+        IReadOnlyList<WindowView> Windows,
+        IReadOnlyList<FailedWindowView> Skipped,
+        IReadOnlyList<FailedWindowView> Failed);
 
     public int Apply(WindowPinSettings settings, bool pin)
     {
-        var windows = WindowSelector.ResolveTargets(settings.Window, shell, settings.All);
+        var matched = WindowSelector.ResolveTargets(settings.Window, shell, settings.All);
         var action = pin ? "window.pin" : "window.unpin";
         var scope = settings.App ? "app" : "window";
         var verb = pin ? "pin" : "unpin";
-        var what = WindowFormat.Subject(windows);
-        var items = WindowFormat.Itemize(windows);
         var suffix = settings.App ? " (whole app)" : string.Empty;
-        var result = new Result(action, settings.DryRun, scope, windows.Select(WindowView.From).ToList());
+
+        // A window shown everywhere because its app is pinned has no window pin to remove; unpinning it
+        // alone would report success and change nothing.
+        var skipped = !pin && !settings.App ? matched.Where(w => w.IsAppPinned && !w.IsPinned).ToList() : [];
+        var reason = "its app is pinned to all desktops, so unpinning the window alone changes nothing";
+        if (skipped.Count == matched.Count)
+        {
+            throw CliException.Conflict(
+                matched.Count == 1 ? $"{matched[0].HandleHex} stays on all desktops: {reason}." : $"All {matched.Count} windows stay on all desktops: {reason}.",
+                matched.Count == 1
+                    ? $"Run 'vd window unpin {matched[0].HandleHex} --app' to unpin the whole app."
+                    : "Add --app to unpin their whole apps.");
+        }
+
+        foreach (var w in skipped)
+            runtime.Warn($"Skipped {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': {reason}. Run 'vd window unpin {w.HandleHex} --app'.");
+
+        var windows = matched.Except(skipped).ToList();
+        var skippedViews = skipped.Select(w => new FailedWindowView(WindowView.From(w), reason)).ToList();
 
         if (settings.DryRun)
         {
-            runtime.Done(result, $"[grey]dry run:[/] would {verb} {what}{suffix}{items}");
+            runtime.Done(new Result(action, true, scope, windows.Select(WindowView.From).ToList(), skippedViews, []),
+                $"[grey]dry run:[/] would {verb} {WindowFormat.Subject(windows)}{suffix}{WindowFormat.Itemize(windows)}");
             return ExitCodes.Success;
         }
 
+        var done = new List<WindowInfo>();
+        var failed = new List<(WindowInfo Window, CliException Error)>();
         foreach (var w in windows)
         {
-            if (settings.App)
-                shell.SetAppPinned(w.Handle, pin);
-            else
-                shell.SetWindowPinned(w.Handle, pin);
+            try
+            {
+                if (settings.App)
+                    shell.SetAppPinned(w.Handle, pin);
+                else
+                    shell.SetWindowPinned(w.Handle, pin);
+                done.Add(w);
+            }
+            catch (CliException ex)
+            {
+                failed.Add((w, ex));
+            }
         }
 
-        runtime.Done(result, pin
+        if (done.Count == 0)
+            throw failed[0].Error;
+
+        foreach (var w in done.Where(w => !pin && !settings.App && w.IsAppPinned))
+            runtime.Warn($"{w.HandleHex} still shows on all desktops because its app is pinned. Run 'vd window unpin {w.HandleHex} --app'.");
+
+        var what = WindowFormat.Subject(done);
+        var items = WindowFormat.Itemize(done);
+        var result = new Result(action, false, scope, done.Select(WindowView.From).ToList(), skippedViews,
+            failed.Select(f => new FailedWindowView(WindowView.From(f.Window), f.Error.Message)).ToList());
+        var summary = pin
             ? $"Pinned {what}{suffix} to all desktops{items}"
-            : $"Unpinned {what}{suffix}; {(windows.Count == 1 ? "it now stays on its current desktop" : "they now stay on their current desktops")}{items}");
-        return ExitCodes.Success;
+            : $"Unpinned {what}{suffix}; {(done.Count == 1 ? "it now stays on its current desktop" : "they now stay on their current desktops")}{items}";
+
+        if (failed.Count == 0)
+        {
+            runtime.Done(result, summary);
+            return ExitCodes.Success;
+        }
+
+        foreach (var (w, error) in failed)
+            runtime.Warn($"Did not {verb} {w.HandleHex} '{WindowFormat.Truncate(w.Title, 40)}': {error.Message}");
+        return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
+            $"{failed.Count} of {windows.Count} windows were not {verb}ned."));
     }
 }

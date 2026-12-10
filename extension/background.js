@@ -111,12 +111,15 @@ async function regroup(tabs, groups, windowId) {
   }
 }
 
-async function createWindowWith(tabId) {
+// The new window must match the tab's profile: Chromium refuses to put a private tab into a
+// normal window (the default), so `incognito` follows the tab.
+async function createWindowWith(tab) {
+  const incognito = !!tab.incognito;
   try {
-    return await api.windows.create({ tabId, focused: false });
+    return await api.windows.create({ tabId: tab.id, incognito, focused: false });
   } catch {
     // Older Firefox versions reject `focused: false`.
-    return await api.windows.create({ tabId });
+    return await api.windows.create({ tabId: tab.id, incognito });
   }
 }
 
@@ -157,7 +160,7 @@ const handlers = {
     let created = false;
     let rest = tabIds;
     if (targetId === null) {
-      const window = await createWindowWith(tabIds[0]);
+      const window = await createWindowWith(tabs[0]);
       targetId = window.id;
       created = true;
       rest = tabIds.slice(1);

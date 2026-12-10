@@ -8,7 +8,10 @@ using Vd.Cli.Tabs.Setup;
 
 namespace Vd.Cli.Doctor;
 
-/// <summary>Checks whether vd can talk to the virtual desktop shell on this machine. Always exits 0.</summary>
+/// <summary>
+/// Checks whether vd can talk to the virtual desktop shell on this machine. Always prints the report;
+/// exits 6 (unsupported) when vd cannot manage desktops here, so scripts can gate on it.
+/// </summary>
 public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge, BrowserSetup setup, CliRuntime runtime)
     : Command<GlobalSettings>
 {
@@ -25,15 +28,23 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
                 $"{ShellCompatibility.CurrentBuild} (needs {ShellCompatibility.MinimumBuild}+)"),
         };
 
+        IReadOnlyList<WindowInfo>? windows = null;
         if (ShellCompatibility.IsSupported)
         {
             checks.Add(Probe("Desktop API", () => $"{shell.GetDesktops().Count} desktops"));
-            checks.Add(Probe("Window API", () => $"{shell.GetWindows().Count} switchable windows"));
+            checks.Add(Probe("Window API", () => $"{(windows = shell.GetWindows()).Count} switchable windows"));
         }
 
-        checks.AddRange(TabChecks());
+        checks.AddRange(TabChecks(windows));
 
         var result = new Result(checks.Where(c => !c.Informational).All(c => c.Ok), ShellCompatibility.CurrentBuild, ShellCompatibility.MinimumBuild, checks);
+        var failing = checks.Where(c => !c.Ok && !c.Informational).ToList();
+        var error = result.Healthy ? null : new JsonError(
+            "unsupported",
+            $"vd cannot manage virtual desktops here: {string.Join("; ", failing.Select(c => $"{c.Name}: {c.Detail}"))}.",
+            ShellCompatibility.IsSupported ? "Restart Explorer or sign out and in again, then run 'vd doctor' again." : $"vd needs Windows 11 build {ShellCompatibility.MinimumBuild} or newer.",
+            ExitCodes.Conflict);
+
         runtime.Emit(result, console =>
         {
             var table = new Table().Border(TableBorder.Simple).AddColumn("Check").AddColumn("Status").AddColumn("Detail");
@@ -45,23 +56,31 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
 
             console.Write(table);
             console.MarkupLine(result.Healthy ? "[green]vd can manage virtual desktops here.[/]" : "[red]vd cannot manage virtual desktops here.[/]");
-        });
-        return ExitCodes.Success;
+        }, error);
+        return error?.ExitCode ?? ExitCodes.Success;
     }
 
-    private IEnumerable<Check> TabChecks()
+    /// <param name="windows">Open windows, to tell "not running" from "running without the extension"; null when unknown.</param>
+    private IEnumerable<Check> TabChecks(IReadOnlyList<WindowInfo>? windows)
     {
         var connected = bridge.Connect();
         foreach (var target in BrowserSetup.Targets.Where(setup.IsInstalled))
         {
-            var name = $"Tabs: {TabApps.DisplayName(target.Browser)}";
+            var display = TabApps.DisplayName(target.Browser);
+            var name = $"Tabs: {display}";
             var connection = connected.FirstOrDefault(c => c.Info.Browser == target.Browser);
+            var running = windows?.Any(w => w.ProcessName.Equals(TabApps.ProcessName(target.Browser), StringComparison.OrdinalIgnoreCase));
+
             if (connection is not null)
                 yield return new Check(name, true, $"extension {connection.Info.ExtensionVersion} connected", Informational: true);
-            else if (setup.IsRegistered(target))
-                yield return new Check(name, false, "native host registered; extension not loaded or browser not running", Informational: true);
-            else
+            else if (!setup.IsRegistered(target))
                 yield return new Check(name, false, $"not set up; run 'vd setup {target.Browser}'", Informational: true);
+            else if (running == true)
+                yield return new Check(name, false, $"{display} is running, but its extension is not connected; run 'vd setup {target.Browser}'", Informational: true);
+            else if (running == false)
+                yield return new Check(name, false, $"native host registered; {display} is not running", Informational: true);
+            else
+                yield return new Check(name, false, "native host registered; extension not loaded or browser not running", Informational: true);
         }
     }
 

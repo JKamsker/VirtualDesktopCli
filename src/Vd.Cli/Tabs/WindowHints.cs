@@ -15,16 +15,21 @@ public interface IWindowHints
 }
 
 /// <summary>JSON file in %LOCALAPPDATA%\vd. Losing it only costs a fresh title match.</summary>
-internal sealed class FileWindowHints : IWindowHints
+internal sealed class FileWindowHints(string? path = null) : IWindowHints
 {
-    private readonly string _path = Path.Combine(
+    public const int Capacity = 200;
+
+    private readonly string _path = path ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "vd", "window-hints.json");
 
-    private Dictionary<string, Dictionary<int, long>>? _cache;
+    private Dictionary<string, Dictionary<int, Hint>>? _cache;
+
+    /// <param name="Seen">When the pair was last confirmed, as a counter per browser: higher is more recent.</param>
+    public sealed record Hint(long Handle, long Seen);
 
     public IReadOnlyDictionary<int, nint> Get(string browser) =>
         Load().TryGetValue(browser, out var windows)
-            ? windows.ToDictionary(w => w.Key, w => (nint)w.Value)
+            ? windows.ToDictionary(w => w.Key, w => (nint)w.Value.Handle)
             : new Dictionary<int, nint>();
 
     public void Remember(string browser, IReadOnlyDictionary<int, nint> windows)
@@ -33,11 +38,13 @@ internal sealed class FileWindowHints : IWindowHints
         if (!all.TryGetValue(browser, out var known))
             all[browser] = known = [];
 
+        var seen = known.Count == 0 ? 1 : known.Values.Max(h => h.Seen) + 1;
         foreach (var (id, handle) in windows)
-            known[id] = handle;
+            known[id] = new Hint(handle, seen);
 
-        // Browser window ids only grow within a session; keep the newest so the file stays small.
-        foreach (var stale in known.Keys.OrderByDescending(k => k).Skip(200).ToList())
+        // Keep the most recently confirmed pairs so the file stays small. Not the highest ids: a restarted
+        // browser numbers its windows from the start again, and those fresh pairs are the useful ones.
+        foreach (var stale in known.OrderByDescending(k => k.Value.Seen).ThenByDescending(k => k.Key).Skip(Capacity).Select(k => k.Key).ToList())
             known.Remove(stale);
 
         try
@@ -51,15 +58,16 @@ internal sealed class FileWindowHints : IWindowHints
         }
     }
 
-    private Dictionary<string, Dictionary<int, long>> Load()
+    private Dictionary<string, Dictionary<int, Hint>> Load()
     {
         if (_cache is not null)
             return _cache;
 
         try
         {
+            // A file from an older vd (bare handles) fails to parse and is simply started over.
             if (File.Exists(_path))
-                return _cache = JsonSerializer.Deserialize<Dictionary<string, Dictionary<int, long>>>(File.ReadAllText(_path)) ?? [];
+                return _cache = JsonSerializer.Deserialize<Dictionary<string, Dictionary<int, Hint>>>(File.ReadAllText(_path)) ?? [];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

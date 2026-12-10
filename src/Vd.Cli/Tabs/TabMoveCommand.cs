@@ -39,6 +39,8 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
 
     public sealed record SkippedView(TabView Tab, string Reason);
 
+    public sealed record FailedView(StepView Move, string Reason);
+
     public sealed record Result(
         string Action,
         bool DryRun,
@@ -46,7 +48,8 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
         IReadOnlyList<StepView> Moves,
         IReadOnlyList<TabView> AlreadyThere,
         IReadOnlyList<SkippedView> Skipped,
-        bool Followed);
+        bool Followed,
+        IReadOnlyList<FailedView> Failed);
 
     public override int Execute(CommandContext context, TabMoveSettings settings, CancellationToken cancellationToken)
     {
@@ -71,27 +74,61 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
 
         if (settings.DryRun)
         {
-            runtime.Done(ToResult(plan, plan.Steps.Select(s => View(s, s.Window)).ToList(), target, true, false),
+            runtime.Done(ToResult(plan, plan.Steps.Select(s => View(s, s.Window)).ToList(), target, true, false, []),
                 $"[grey]dry run:[/] would move {TabFormat.Subject(moving)} to {where}" + Describe(plan, plan.Steps.Select(s => (s, s.Window)).ToList(), desktop));
             return ExitCodes.Success;
         }
 
+        // A failing step (a browser that stopped answering, a window that refuses to move) must not hide
+        // what already moved, nor leave the user on another desktop.
         var origin = shell.CurrentDesktopId();
         var done = new List<(TabMoveStep Step, WindowInfo? Window)>();
-        foreach (var step in plan.Steps.OrderBy(s => s.Kind))
-            done.Add((step, Execute(step, desktop)));
+        var failed = new List<(TabMoveStep Step, CliException Error)>();
+        var followed = false;
+        try
+        {
+            foreach (var step in plan.Steps.OrderBy(s => s.Kind))
+            {
+                try
+                {
+                    done.Add((step, Execute(step, desktop)));
+                }
+                catch (CliException ex)
+                {
+                    failed.Add((step, ex));
+                }
+            }
 
-        var followed = settings.Follow && !desktop.IsCurrent && moving.Count > 0;
-        if (followed)
-            shell.SwitchToDesktop(desktop.Id, animate: true);
-        else
-            shell.ReturnTo(origin);
+            followed = settings.Follow && !desktop.IsCurrent && done.Count > 0;
+            if (followed)
+                shell.SwitchToDesktop(desktop.Id, animate: true);
+        }
+        finally
+        {
+            if (!followed)
+                shell.ReturnTo(origin);
+        }
 
-        var summary = moving.Count == 0
+        if (failed.Count > 0 && done.Count == 0)
+            throw failed[0].Error;
+
+        var moved = done.SelectMany(d => d.Step.Tabs).ToList();
+        var result = ToResult(plan, done.Select(d => View(d.Step, d.Window)).ToList(), target, false, followed,
+            failed.Select(f => new FailedView(View(f.Step, f.Step.Window), f.Error.Message)).ToList());
+        var summary = moved.Count == 0
             ? $"Nothing to move: {TabFormat.Subject(plan.AlreadyThere)} {(plan.AlreadyThere.Count == 1 ? "is" : "are")} already on {where}"
-            : $"Moved {TabFormat.Subject(moving)} to {where}" + Describe(plan, done, desktop);
-        runtime.Done(ToResult(plan, done.Select(d => View(d.Step, d.Window)).ToList(), target, false, followed), summary);
-        return ExitCodes.Success;
+            : $"Moved {TabFormat.Subject(moved)} to {where}" + Describe(plan, done, desktop);
+
+        if (failed.Count == 0)
+        {
+            runtime.Done(result, summary);
+            return ExitCodes.Success;
+        }
+
+        foreach (var (step, error) in failed)
+            runtime.Warn($"Did not move {TabFormat.Subject(step.Tabs)}: {error.Message}");
+        return runtime.DonePartially(result, summary, CliException.Partial(failed.Select(f => f.Error).ToList(),
+            $"{failed.Count} of {plan.Steps.Count} moves failed."));
     }
 
     private WindowInfo? Execute(TabMoveStep step, DesktopInfo desktop)
@@ -136,8 +173,9 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
                 .ToList();
             if (fresh.Count == 1)
                 return fresh[0];
+            // Several new windows (the user opened one meanwhile): only a title match is safe to move.
             if (fresh.Count > 1)
-                return fresh.FirstOrDefault(w => BrowserWindowMatcher.TitleMatches(w.Title, firstTitle)) ?? fresh[0];
+                return fresh.FirstOrDefault(w => BrowserWindowMatcher.TitleMatches(w.Title, firstTitle));
             if (DateTime.UtcNow >= deadline)
                 return null;
             Thread.Sleep(150);
@@ -179,12 +217,14 @@ public sealed class TabMoveCommand(IVirtualDesktopShell shell, TabCatalog catalo
         window?.HandleHex,
         step.Tabs.Select(TabView.From).ToList());
 
-    private static Result ToResult(TabMovePlan plan, IReadOnlyList<StepView> moves, WindowDesktopRef desktop, bool dryRun, bool followed) => new(
+    private static Result ToResult(
+        TabMovePlan plan, IReadOnlyList<StepView> moves, WindowDesktopRef desktop, bool dryRun, bool followed, IReadOnlyList<FailedView> failed) => new(
         "tab.move",
         dryRun,
         desktop,
         moves,
         plan.AlreadyThere.Select(TabView.From).ToList(),
         plan.Skipped.Select(s => new SkippedView(TabView.From(s.Tab), s.Reason)).ToList(),
-        followed);
+        followed,
+        failed);
 }

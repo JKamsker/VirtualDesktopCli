@@ -6,6 +6,9 @@ namespace Vd.Cli.Shell.Interop;
 
 internal static class WindowMover
 {
+    public const string ElevatedHint =
+        "Some system and elevated windows refuse desktop moves. Run vd elevated if the target app runs as administrator.";
+
     public static void Move(ShellServices shell, IntPtr hwnd, IVirtualDesktop desktop)
     {
         NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
@@ -28,7 +31,7 @@ internal static class WindowMover
         {
             throw CliException.Conflict(
                 $"Window 0x{(long)hwnd:X} cannot be moved between desktops.",
-                "Some system and elevated windows refuse desktop moves. Run vd elevated if the target app runs as administrator.");
+                ElevatedHint);
         }
 
         shell.Manager.MoveViewToDesktop(mainView, desktop);

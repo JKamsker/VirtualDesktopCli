@@ -35,7 +35,14 @@ Run the bundled snapshot script, which prints one outline of desktops, windows a
 pwsh -NoProfile -File <skill-dir>/scripts/snapshot.ps1 -Content
 ```
 
-- `-Content` reads what generic Terminal tabs are doing: the working folder (`cwd=`) and the last command (`last=`). Terminal only lets other programs see tabs of windows **on the current desktop**. Entries elsewhere are marked `partial (other tabs hidden)`: you only know their active tab.
+Without PowerShell 7 (`pwsh` not found), use the Windows PowerShell 5.1 that every Windows has:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File <skill-dir>/scripts/snapshot.ps1 -Content
+```
+
+- `-Content` reads what generic Terminal tabs are doing: the working folder (`cwd=`) and the last command (`last=`). Terminal only lets other programs see tabs of windows **on the current desktop**. Entries elsewhere are marked `partial (other tabs hidden)`: you only know their active tab, and its id is `terminal:0x…:active` ("whichever tab is selected"), not a tab number.
+- `UNKNOWN DESKTOP` lists windows `vd` could not place on a desktop. Leave them out of the plan, or move them by handle if the user wants.
 - `<- this session` marks the foreground window, normally the terminal running you. Moving it takes the conversation out of the user's sight, so keep it where it is unless the user agrees. If nothing is marked (another window was in front), leave every terminal that looks like an agent session (Claude Code titles start with ✳ ◐ ◑) where it is, and say which one you assumed is yours.
 - Keep the `-Json` output of the same script (`snapshot.ps1 -Json > before.json`, in a scratch folder) if you want to offer an undo later.
 
@@ -79,9 +86,9 @@ Show the target layout as an ASCII map, one block per desktop. Then show a numbe
 Changes (6)
   1. create desktop "Tickets"
   2. rename desktop 4 "Desktop 4" → "Orion"
-  3. move window  VS Code 0x109D8                      → Tickets
+  3. rename tab   terminal:0x82020E:1 "PowerShell"     → "sandbox"
   4. move tabs    edge:1128593928,…  (4, new window)   → Tickets
-  5. rename tab   terminal:0x82020E:1 "PowerShell"     → "sandbox"
+  5. move window  VS Code 0x109D8                      → Tickets
   6. move window  Teams 0x20688                        → Comms
 
 Assumptions: up to 7 desktops; existing desktops may be renamed; this terminal stays on "vd".
@@ -94,18 +101,20 @@ When the user adjusts, update the plan and show the map again (the changed block
 
 ## 5. Apply
 
-Desktop numbers shift when desktops are created, so after step 1 refer to desktops **by name**. Window handles and tab ids stay valid throughout.
+Desktop numbers shift when desktops are created, so after step 1 refer to desktops **by name**. Window handles and tab ids stay valid throughout. The exception is `terminal:0x…:active`: it means "the tab selected in that window", so it follows the selection, and once the window is on the current desktop `vd tab list` shows its real tab numbers instead.
+
+Apply in this order:
 
 1. **Desktops:** `vd desktop create --name "Tickets"`, `vd desktop rename 4 "Orion"`. Reorder only if the user asked (`vd desktop move "Comms" 2`).
-2. **Tabs**, one command per group. A comma-separated id list moves exactly those tabs into one window, without `--all`:
+2. **Terminal tabs first, before anything moves:** `vd tab rename terminal:0x40E0E:2 "sandbox dev server"`. Renaming only works while the window is on the current desktop, so a Terminal window you are about to move away can only be renamed now. For windows already on other desktops, list the renames as follow-ups (`vd tab focus <id>` takes the user there, after which the rename works). Don't switch desktops on your own.
+3. **Tabs**, one command per group. A comma-separated id list moves exactly those tabs into one window, without `--all`:
    ```
    vd tab move edge:11,edge:12,edge:13 "Tickets" --json
    ```
    `vd` picks the gentlest route. It joins a browser window already on that desktop, moves a whole window when all of its tabs are listed, or opens a new window and moves it. Add `--new-window` to split tabs into their own window on a desktop that already has one of that browser. That includes the desktop they're on now, e.g. separating "Reviews" from leftovers on Main.
-3. **Windows:** `vd window move 0x109D8 "Tickets"`. Several at once: one command per handle.
-4. **Terminal tabs:** `vd tab rename terminal:0x40E0E:2 "sandbox dev server"`. This only works while that window is on the current desktop. For the others, list them as follow-ups (`vd tab focus <id>` takes the user there, after which the rename works). Don't switch desktops on your own.
+4. **Windows:** `vd window move 0x109D8 "Tickets"`. Several at once: one command per handle.
 
-Run with `--json` and read `ok` and `data` instead of parsing text. `vd` keeps the user on the desktop they're looking at; never add `--follow` unless asked. Unless asked, never run `vd desktop remove`, `vd tab close` or anything else that deletes. If a step fails, carry on with the rest and report it.
+Run with `--json` and read `ok` and `data` instead of parsing text. When some steps of one command fail, `ok` is `false` but `data` still lists what moved (`data.failed` holds the rest, with reasons). `vd` keeps the user on the desktop they're looking at; never add `--follow` unless asked. Unless asked, never run `vd desktop remove`, `vd tab close` or anything else that deletes. If a step fails, carry on with the rest and report it.
 
 ## 6. Verify and report
 
@@ -134,7 +143,8 @@ Everything the skill needs, so there's no need to check `--help`. DESKTOP is a n
 | Symptom | Cause and what to do |
 |---|---|
 | Tab shows desktop `?` | Two browser windows have identically titled active tabs, so `vd` won't guess. Address the tabs by id; use `--new-window` if needed. |
-| `partial (other tabs hidden)` | Terminal window on another desktop. Moving that tab moves the whole window, hidden tabs included. Say so in the proposal. |
+| `partial (other tabs hidden)` | Terminal window on another desktop, listed as `terminal:0x…:active`. Moving that tab moves the whole window, hidden tabs included. Say so in the proposal. |
+| `'edge:5' names 2 tabs` | Two instances of one browser (Edge and Edge Beta, or two user-data folders) share tab ids. Select those tabs by `title:` or `url:` instead. |
 | A single Terminal tab can't move | Terminal can't detach a tab from outside. Only whole windows move. Suggest the user drag the tab out first. |
 | `vd tab move … ` says "matches N tabs" | A pattern selector like `domain:github.com` matched several. Use an id list, or add `--all` on purpose. |
 | Browser tabs missing entirely | That browser has no extension connected. Move its windows whole; mention `vd setup`. |

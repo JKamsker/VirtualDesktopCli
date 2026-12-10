@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vd.Cli.Common;
 using Vd.Cli.Tabs.Setup;
 
 namespace Vd.Cli.Tests;
@@ -57,6 +60,66 @@ public sealed class SetupTests : IDisposable
         _cli.Run("setup", "edge", "--no-open");
 
         Assert.False(Directory.Exists(old));
+    }
+
+    [Fact]
+    public void Setting_up_one_browser_moves_every_registered_browser_to_the_new_host_copy()
+    {
+        // Edge was set up by an older vd: its manifest names that version's host copy.
+        Assert.Equal(0, _cli.Run("setup", "edge", "--no-open").ExitCode);
+        var current = HostDirectory;
+        var old = Path.Combine(_cli.Setup.DataDirectory, "host", "0.1.0");
+        Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "vd-host.cmd"), "old");
+        var edgeManifest = _cli.Setup.Registry[EdgeHostKey];
+        var outdated = JsonNode.Parse(File.ReadAllText(edgeManifest))!;
+        outdated["path"] = Path.Combine(old, "vd-host.cmd");
+        File.WriteAllText(edgeManifest, outdated.ToJsonString());
+
+        Assert.Equal(0, _cli.Run("setup", "firefox", "--no-open").ExitCode);
+
+        Assert.False(Directory.Exists(old));
+        using var manifest = JsonDocument.Parse(File.ReadAllText(edgeManifest));
+        Assert.Equal(Path.Combine(current, "vd-host.cmd"), manifest.RootElement.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public void The_launcher_is_written_in_the_console_code_page_so_cmd_reads_non_ascii_paths()
+    {
+        _cli.Setup.DotnetExecutable = @"C:\Users\Jürgen\.dotnet\dotnet.exe";
+
+        Assert.Equal(0, _cli.Run("setup", "edge", "--no-open").ExitCode);
+
+        var bytes = File.ReadAllBytes(Path.Combine(HostDirectory, "vd-host.cmd"));
+        Assert.Contains((byte)0x81, bytes); // ü in code page 850; UTF-8 would be C3 BC
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Assert.Equal("@\"C:\\Users\\Jürgen\\.dotnet\\dotnet.exe\" \"%~dp0vd.dll\" %*\r\n", Encoding.GetEncoding(850).GetString(bytes));
+    }
+
+    [Fact]
+    public void A_dotnet_path_the_console_code_page_cannot_hold_fails_before_registering()
+    {
+        _cli.Setup.DotnetExecutable = @"C:\Users\Юрий\.dotnet\dotnet.exe";
+
+        var result = _cli.Run("setup", "edge", "--no-open");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        Assert.Contains("code page 850", result.Stderr);
+        Assert.Contains("standalone vd.exe", result.Stderr);
+        Assert.Empty(_cli.Setup.Registry);
+    }
+
+    [Fact]
+    public void Doctor_tells_a_running_browser_without_its_extension_from_one_that_is_closed()
+    {
+        _cli.Run("setup", "edge", "firefox", "--no-open");
+        _cli.Shell.AddWindow(0x7001, "Start - Mozilla Firefox", "firefox", 1);
+
+        var checks = _cli.Run("doctor", "--json").Json().GetProperty("data").GetProperty("checks").EnumerateArray()
+            .ToDictionary(c => c.GetProperty("name").GetString()!, c => c.GetProperty("detail").GetString()!);
+
+        Assert.Contains("Firefox is running, but its extension is not connected; run 'vd setup firefox'", checks["Tabs: Firefox"]);
+        Assert.Contains("Edge is not running", checks["Tabs: Edge"]);
     }
 
     [Fact]

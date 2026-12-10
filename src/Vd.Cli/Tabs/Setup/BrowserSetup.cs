@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Vd.Cli.Common;
 
@@ -139,7 +140,10 @@ public sealed class BrowserSetup(ISetupEnvironment env)
         string.Equals(env.GetRegistryValue(target.RegistryKey), HostManifestPath(target.Flavor), StringComparison.OrdinalIgnoreCase)
         && File.Exists(HostManifestPath(target.Flavor));
 
-    /// <summary>Copies this vd into <see cref="HostDirectory"/> and removes copies of other versions that are not running.</summary>
+    /// <summary>
+    /// Copies this vd into <see cref="HostDirectory"/>, points every registered browser's host manifest at it,
+    /// then removes copies of other versions that are not running.
+    /// </summary>
     public void InstallHost()
     {
         var source = env.HostSourceDirectory;
@@ -162,12 +166,39 @@ public sealed class BrowserSetup(ISetupEnvironment env)
         }
 
         if (HostExecutable.EndsWith(HostLauncher, StringComparison.Ordinal))
-        {
-            var dotnet = env.DotnetExecutable ?? "dotnet";
-            File.WriteAllText(HostExecutable, $"@\"{dotnet}\" \"%~dp0vd.dll\" %*\r\n");
-        }
+            WriteLauncher(env.DotnetExecutable ?? "dotnet");
+
+        // 'vd setup firefox' after an update must not break Edge: its manifest still names the old copy,
+        // which is about to be deleted. Every registered browser moves to this copy first.
+        foreach (var flavor in Targets.Where(IsRegistered).Select(t => t.Flavor).Distinct().ToList())
+            WriteHostManifest(flavor);
 
         RemoveOtherHosts();
+    }
+
+    /// <summary>
+    /// cmd.exe reads batch files in the console's code page, not UTF-8, so a dotnet path like
+    /// C:\Users\Jürgen\.dotnet\dotnet.exe must be written in that code page or it arrives garbled.
+    /// </summary>
+    private void WriteLauncher(string dotnet)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var codePage = env.ConsoleCodePage;
+        var encoding = Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+
+        byte[] content;
+        try
+        {
+            content = encoding.GetBytes($"@\"{dotnet}\" \"%~dp0vd.dll\" %*\r\n");
+        }
+        catch (EncoderFallbackException)
+        {
+            throw CliException.Conflict(
+                $"The path of dotnet.exe ({dotnet}) has characters that the console code page {codePage} cannot hold, so the browser could not start vd.",
+                $"Use the standalone vd.exe instead (vd-<version>-win-x64.zip from {ReleasesUrl}), and run 'vd setup' from there.");
+        }
+
+        File.WriteAllBytes(HostExecutable, content);
     }
 
     /// <summary>Deletes host copies of other versions; ones a browser still runs stay until the next setup.</summary>

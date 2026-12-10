@@ -39,16 +39,30 @@ internal static class DesktopSwitcher
     private static void StealForeground(IntPtr hwnd)
     {
         var hostThread = NativeMethods.GetWindowThreadProcessId(hwnd, out _);
+        if (hostThread == 0)
+            return; // The window is gone.
+
+        // Right after a desktop switch there may be no foreground window at all; then there is nothing to
+        // attach to, but the window should still come up. Only attach threads other than our own.
         var foregroundThread = NativeMethods.GetWindowThreadProcessId(NativeMethods.GetForegroundWindow(), out _);
         var currentThread = NativeMethods.GetCurrentThreadId();
+        var attachHost = hostThread != currentThread;
+        var attachForeground = foregroundThread != 0 && foregroundThread != currentThread && foregroundThread != hostThread;
 
-        if (hostThread == 0 || foregroundThread == 0 || foregroundThread == currentThread)
-            return;
-
-        NativeMethods.AttachThreadInput(hostThread, currentThread, true);
-        NativeMethods.AttachThreadInput(foregroundThread, currentThread, true);
-        NativeMethods.SetForegroundWindow(hwnd);
-        NativeMethods.AttachThreadInput(foregroundThread, currentThread, false);
-        NativeMethods.AttachThreadInput(hostThread, currentThread, false);
+        if (attachHost)
+            NativeMethods.AttachThreadInput(hostThread, currentThread, true);
+        if (attachForeground)
+            NativeMethods.AttachThreadInput(foregroundThread, currentThread, true);
+        try
+        {
+            NativeMethods.SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachForeground)
+                NativeMethods.AttachThreadInput(foregroundThread, currentThread, false);
+            if (attachHost)
+                NativeMethods.AttachThreadInput(hostThread, currentThread, false);
+        }
     }
 }

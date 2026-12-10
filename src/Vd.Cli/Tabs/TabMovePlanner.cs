@@ -1,4 +1,5 @@
 using Vd.Cli.Shell;
+using Vd.Cli.Windows;
 
 namespace Vd.Cli.Tabs;
 
@@ -46,7 +47,7 @@ public static class TabMovePlanner
             var all = snapshot.Tabs.Count(t => t.IsTerminal && t.Window?.Handle == window.Key);
             var host = selected[0].Window!;
             if (host.IsOnAllDesktops)
-                skipped.AddRange(selected.Select(t => new SkippedTab(t, "Its window is pinned to all desktops. Run 'vd window unpin' first.")));
+                skipped.AddRange(selected.Select(t => new SkippedTab(t, WindowFormat.UnpinHint(host))));
             else if (selected.Count == all)
                 steps.Add(new TabMoveStep(TabMoveKind.WholeWindow, TabApps.Terminal, selected, host, null, null));
             else

@@ -33,7 +33,7 @@ public static class Program
         services.AddSingleton<ITabBridge, PipeTabBridge>();
         services.AddSingleton<ITerminalTabs, UiaTerminalTabs>();
         services.AddSingleton<ISetupEnvironment, SystemSetupEnvironment>();
-        services.AddSingleton<IWindowHints, FileWindowHints>();
+        services.AddSingleton<IWindowHints>(_ => new FileWindowHints());
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config => Configure(config, runtime));
@@ -57,6 +57,9 @@ public static class Program
         config.UseAssemblyInformationalVersion();
         config.SetInterceptor(new RuntimeInterceptor(runtime));
         config.Settings.CancellationExitCode = ExitCodes.Cancelled;
+
+        // A mistyped flag must fail, not be ignored: 'desktop switch 2 --dryrun' would really switch.
+        config.Settings.StrictParsing = true;
         config.SetExceptionHandler((ex, resolver) =>
             new CliErrorReporter(runtime, resolver?.Resolve(typeof(DiagnosticLog)) as DiagnosticLog ?? new DiagnosticLog()).Report(ex));
 

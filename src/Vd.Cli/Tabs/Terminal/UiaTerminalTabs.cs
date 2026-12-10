@@ -26,9 +26,9 @@ internal sealed class UiaTerminalTabs : ITerminalTabs
                 .Select((item, index) => new TerminalTab(index, item.CurrentName, IsSelected(item)))
                 .ToList();
         }
-        catch (COMException)
+        catch (Exception ex) when (ex is ExternalException or ArgumentException or UnauthorizedAccessException)
         {
-            // The window closed or does not expose UI Automation; list it as a single tab instead.
+            // The window closed, does not expose UI Automation, or runs elevated; list it as a single tab instead.
             return [];
         }
     }
@@ -95,13 +95,22 @@ internal sealed class UiaTerminalTabs : ITerminalTabs
             throw CliException.Conflict($"Terminal kept the title '{before}'.", "Rename the tab by double-clicking its title instead.");
     });
 
-    private static T Ui<T>(string what, Func<T> action)
+    /// <summary>
+    /// COM failures surface as more than COMException: the runtime maps E_ACCESSDENIED, E_INVALIDARG and
+    /// E_NOTIMPL to their .NET exceptions. All of them are failures of the call, not bugs in vd.
+    /// </summary>
+    internal static T Ui<T>(string what, Func<T> action)
     {
         try
         {
             return action();
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        catch (UnauthorizedAccessException ex)
+        {
+            throw CliException.Conflict($"Could not {what}: access denied.",
+                "Windows Terminal may run as administrator; run vd from an elevated terminal too.", ex);
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidCastException or ArgumentException or NotImplementedException)
         {
             throw CliException.Shell($"Could not {what} (HRESULT 0x{ex.HResult:X8}).", "Run 'vd tab list' and try again.", ex);
         }
@@ -113,8 +122,7 @@ internal sealed class UiaTerminalTabs : ITerminalTabs
     {
         var items = FindAll(window, UiAutomation.TabItemControlType);
         if (items.Count == 0)
-            throw CliException.Unsupported("This Terminal window hides its tab row, so its tab has no menu to rename it with.",
-                "Turn on 'Always show tabs' in Terminal's settings (Appearance).");
+            throw TerminalReach.HiddenTabRow();
         if (index < 0 || index >= items.Count)
             throw CliException.NotFound($"Terminal window 0x{(long)window:X} has no tab {index + 1}.", "Run 'vd tab list' again.");
         return items[index];

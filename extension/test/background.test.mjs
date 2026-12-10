@@ -63,9 +63,12 @@ function fakeBrowser({ userAgent = "Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/1
     alarms: { create() {}, onAlarm: { addListener() {} } },
     windows: {
       getAll: async () => [...windows.values()].map((w) => ({ ...w, left: 0, top: 0, width: 800, height: 600, tabs: w.tabs.map((t) => ({ ...t })) })),
-      create: async ({ tabId }) => {
+      create: async ({ tabId, incognito = false }) => {
+        // Like Chromium: a window without `incognito` is a normal one, and a private tab cannot join it.
+        if (!!tabById(tabId).incognito !== incognito) throw new Error("Tabs can only be moved between windows in the same profile.");
         const tab = detach(tabId);
         const w = addWindow([]);
+        w.incognito = incognito;
         w.tabs.push(tab);
         reindex(w);
         return { id: w.id };
@@ -159,6 +162,17 @@ test("move into a new window keeps order and recreates the group", async () => {
   assert.equal(regrouped.title, "Orion");
   assert.equal(regrouped.color, "red");
   assert.ok(target.tabs.every((t) => t.groupId === regrouped.id));
+});
+
+test("move of a private tab into a new window opens a private window", async () => {
+  const b = fakeBrowser();
+  b.addWindow([{ id: 1, incognito: true }, { id: 2, incognito: true }]);
+
+  const { result, error } = await b.call("move", { tabIds: [2], windowId: null });
+
+  assert.equal(error, undefined);
+  assert.equal(b.windows.get(result.windowId).incognito, true);
+  assert.deepEqual(b.windows.get(result.windowId).tabs.map((t) => t.id), [2]);
 });
 
 test("move into an existing window appends at the end", async () => {

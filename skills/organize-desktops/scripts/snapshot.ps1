@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Compact picture of every virtual desktop, its windows and their tabs, for planning a regrouping.
 
@@ -13,7 +13,8 @@
 
   With -Content it also reads generically named Terminal tabs (PowerShell, cmd, bash…) on the
   current desktop, so a plan can name them after what they do. Terminal only exposes tabs of windows
-  on the current desktop; others are marked "partial".
+  on the current desktop; others are marked "partial" and listed as their selected tab,
+  terminal:0x…:active.
 
   -Json writes the raw data (desktops, windows, tabs, warnings, session window) instead, e.g. to keep
   as the "before" state for undo.
@@ -86,25 +87,38 @@ if ($Json) {
     return
 }
 
-$tabsByWindow = $tabs | Group-Object window -AsHashTable -AsString
+# Group-Object returns nothing for no input, so with no tabs at all the lookup must still be a table.
+$tabsByWindow = @{}
+if ($tabs.Count -gt 0) { $tabsByWindow = $tabs | Group-Object window -AsHashTable -AsString }
+
+function Show-Window($w) {
+    $self = if ($w.handle -eq $session) { '  <- this session' } else { '' }
+    "  WIN $($w.handle) $($w.processName)  `"$(Short $w.title $TitleWidth)`"$self"
+    foreach ($t in @($tabsByWindow[$w.handle]) | Where-Object { $_ } | Sort-Object index) {
+        $notes = @()
+        if ($t.partial) { $notes += 'partial (other tabs hidden)' }
+        if ($t.generic) { $notes += 'generic' }
+        if ($t.cwd) { $notes += "cwd=$($t.cwd)" }
+        if ($t.recent) { $notes += "last=`"$(Short $t.recent 50)`"" }
+        if ($t.group) { $notes += "group=$($t.group)" }
+        $url = ShortUrl $t.url
+        "    TAB $($t.id)  $(if ($url) { "$url  " })`"$(Short $t.title $TitleWidth)`"$(if ($notes) { '  ' + ($notes -join ' ') })"
+    }
+}
+
 foreach ($desktop in $desktops) {
     $mark = if ($desktop.isCurrent) { ' [current]' } else { '' }
     $onDesktop = @($windows | Where-Object { $_.desktop.number -eq $desktop.number -and -not $_.onAllDesktops })
     "DESKTOP $($desktop.number) `"$($desktop.displayName)`"$mark ($($onDesktop.Count) windows)"
-    foreach ($w in $onDesktop) {
-        $self = if ($w.handle -eq $session) { '  <- this session' } else { '' }
-        "  WIN $($w.handle) $($w.processName)  `"$(Short $w.title $TitleWidth)`"$self"
-        foreach ($t in @($tabsByWindow[$w.handle]) | Where-Object { $_ } | Sort-Object index) {
-            $notes = @()
-            if ($t.partial) { $notes += 'partial (other tabs hidden)' }
-            if ($t.generic) { $notes += 'generic' }
-            if ($t.cwd) { $notes += "cwd=$($t.cwd)" }
-            if ($t.recent) { $notes += "last=`"$(Short $t.recent 50)`"" }
-            if ($t.group) { $notes += "group=$($t.group)" }
-            $url = ShortUrl $t.url
-            "    TAB $($t.id)  $(if ($url) { "$url  " })`"$(Short $t.title $TitleWidth)`"$(if ($notes) { '  ' + ($notes -join ' ') })"
-        }
-    }
+    foreach ($w in $onDesktop) { Show-Window $w }
+}
+
+# Windows the shell could not place on a desktop (neither pinned nor on a known one). Listed so nothing is silently missing.
+$numbers = @($desktops | ForEach-Object { $_.number })
+$unknown = @($windows | Where-Object { -not $_.onAllDesktops -and ($null -eq $_.desktop -or $numbers -notcontains $_.desktop.number) })
+if ($unknown) {
+    "UNKNOWN DESKTOP ($($unknown.Count) windows; vd could not tell which desktop they are on)"
+    foreach ($w in $unknown) { Show-Window $w }
 }
 
 $pinned = @($windows | Where-Object onAllDesktops)

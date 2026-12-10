@@ -209,9 +209,10 @@ function Invoke-BrowserPart {
     }
     $urls | ForEach-Object { Write-Host "  $_" }
 
-    # Branded Chrome (137+) and Edge builds ignore --load-extension unless the DisableLoadExtensionCommandLineSwitch
-    # feature is turned off ('switch'). Where that no longer works, the extension is loaded through the DevTools pipe
+    # Branded Chrome 137+ ignores --load-extension unless the DisableLoadExtensionCommandLineSwitch feature is turned
+    # off ('switch'). Where that stops working too, the extension is loaded through the DevTools pipe
     # (Extensions.loadUnpacked, see load-extension.mjs). 'plain' is --load-extension alone, for comparison.
+    # Checked on windows-2025 with Edge 158 (Dec 2026): all three work; Edge still honors plain --load-extension.
     $features = 'msEdgeWelcomePage,msImplicitSignin'
     $common = @('--no-first-run', '--no-default-browser-check', '--disable-sync', '--hide-crash-restore-bubble', '--start-maximized')
     $strategies = if ($LoadStrategy -eq 'auto') { @('switch', 'devtools-pipe') } else { @($LoadStrategy) }
@@ -258,6 +259,9 @@ function Invoke-BrowserPart {
         }
         if ($connected) {
             Write-Host "Edge connected; the extension was loaded via: $($strategy.Name)" -ForegroundColor Green
+            if ($env:GITHUB_STEP_SUMMARY) {
+                Add-Content $env:GITHUB_STEP_SUMMARY "Edge $((Get-Item $edge).VersionInfo.ProductVersion): extension loaded via '$($strategy.Name)'."
+            }
             $script:EdgeProfile = $edgeProfile
             break
         }

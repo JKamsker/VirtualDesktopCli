@@ -1,0 +1,88 @@
+name: E2E tabs
+
+# End-to-end test of `vd tab` against a real Microsoft Edge with the vd tabs bridge extension (and Windows Terminal,
+# when it can be installed). Hosted runners are throwaway VMs with an interactive console session, so the test may
+# run `vd setup` (HKCU native-messaging registration), start browsers and create, switch and remove desktops there.
+# See tests/e2e/tabs-e2e.ps1 for what is checked.
+
+on:
+  push:
+    branches: [main, 'e2e/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tabs:
+    name: tabs e2e (windows-2025, Edge + Terminal)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VD: ./src/Vd.Cli/bin/Release/net10.0/vd.exe
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build src/Vd.Cli -c Release
+
+      - name: Browser tabs (Edge)
+        shell: pwsh
+        run: ./tests/e2e/tabs-e2e.ps1 -Vd $env:VD -Part browser -WorkDir (Join-Path $env:RUNNER_TEMP vd-e2e)
+
+      # The runner's own console may be a Windows Terminal window, but no WindowsTerminal.exe is on PATH to start one.
+      # The portable (unpackaged) zip from Terminal's GitHub release needs no Store, App Installer or framework
+      # packages. If it cannot be installed within 5 minutes, the Terminal part is skipped (not failed).
+      - name: Install Windows Terminal (portable)
+        id: terminal
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installed = Get-Command WindowsTerminal.exe -ErrorAction SilentlyContinue
+          if ($installed) {
+            Write-Host "Windows Terminal is already installed: $($installed.Source)"
+            "VD_E2E_TERMINAL=$($installed.Source)" >> $env:GITHUB_ENV
+            exit 0
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'terminal'
+          gh release download --repo microsoft/terminal --pattern 'Microsoft.WindowsTerminal_*_x64.zip' --dir $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed ($LASTEXITCODE)" }
+          $zip = Get-ChildItem $dir -Filter *.zip | Select-Object -First 1
+          Write-Host "Downloaded $($zip.Name)"
+          Expand-Archive $zip.FullName -DestinationPath (Join-Path $dir 'app') -Force
+          $exe = Get-ChildItem (Join-Path $dir 'app') -Recurse -Filter WindowsTerminal.exe | Select-Object -First 1
+          if (-not $exe) { throw 'WindowsTerminal.exe is not in the zip.' }
+          # Portable mode: settings live next to the exe, nothing is written to the user profile.
+          New-Item -ItemType File -Force (Join-Path $exe.DirectoryName '.portable') | Out-Null
+          Write-Host "Windows Terminal: $($exe.FullName) ($($exe.VersionInfo.ProductVersion))"
+          "VD_E2E_TERMINAL=$($exe.FullName)" >> $env:GITHUB_ENV
+
+      - name: Terminal tabs (Windows Terminal)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tests/e2e/tabs-e2e.ps1 -Vd $env:VD -Part terminal -TerminalExe "$env:VD_E2E_TERMINAL" -WorkDir (Join-Path $env:RUNNER_TEMP vd-e2e)
+
+      - name: Upload diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-tabs-diagnostics
+          path: |
+            ${{ runner.temp }}/vd-e2e/*.png
+            ${{ runner.temp }}/vd-e2e/*.log
+            ${{ runner.temp }}/vd-e2e/*.yaml
+          if-no-files-found: ignore

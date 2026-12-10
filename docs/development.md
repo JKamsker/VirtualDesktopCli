@@ -34,6 +34,8 @@ dotnet publish src/Vd.Cli -c Release -r win-x64 --self-contained -p:PublishSingl
 
 CI runs both. `.github/workflows/windows-smoke.yml` also runs `tests/smoke/windows-smoke.ps1` on hosted Windows runners (`windows-2025`, `windows-2022`, `windows-11-arm`): a live test that creates, switches and removes real desktops. That matrix is a status check for pull requests and `main`; it does not gate publishing. What gates publishing is the `smoke` job in `build.yml`, which runs the same script on `windows-2025` only. So a failure that shows only on `windows-2022` or `windows-11-arm` does not stop a release; check the matrix before you tag. The script changes desktops and windows, so run it yourself only on a throwaway VM.
 
+`.github/workflows/e2e-tabs.yml` runs `tests/e2e/tabs-e2e.ps1` on `windows-2025`: an end-to-end test of `vd tab` against a real Microsoft Edge. It runs `vd setup edge`, starts Edge with a fresh profile, the unpacked extension (`--load-extension`, or `Extensions.loadUnpacked` over the DevTools pipe where a browser ignores that flag) and local test pages. It then checks `tab list`, `tab move` (new window on a new desktop, a comma list, `--new-window`), `tab focus`, `tab close`, `layout save`/`plan` and `layout apply`/`rollback`. It also installs the portable Windows Terminal from its GitHub release and checks `tab list --app terminal`, `tab rename` and `tab show --content`; if that install fails, the Terminal part is skipped. Like the smoke test, it registers a native host and changes desktops, so it is only for throwaway machines.
+
 ## Source layout
 
 ```text

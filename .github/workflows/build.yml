@@ -46,7 +46,7 @@ jobs:
           }
 
       - name: Extension tests
-        run: node --test extension/test
+        run: node --test "extension/test/*.test.mjs"
 
       - name: Package extension
         run: |

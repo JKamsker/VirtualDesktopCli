@@ -1,5 +1,5 @@
 // Runs the real background.js against an in-memory fake of the tabs/windows APIs.
-// Usage: node --test extension/test
+// Usage: node --test "extension/test/*.test.mjs"
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

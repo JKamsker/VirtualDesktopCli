@@ -23,7 +23,7 @@
 
 Then ask Claude to "sort my desktops".
 
-The skill's source of truth is [`skills/organize-desktops`](../skills/organize-desktops/SKILL.md) in this repository, because it changes together with `vd`. The marketplace carries a copy (without the evals): after changing the skill here, copy `SKILL.md` and `scripts/` to `plugins/organize-desktops/skills/organize-desktops/` in JKamsker/Skills and bump the plugin `version` in both its `plugin.json` and `marketplace.json`.
+The skill's source of truth is [`skills/organize-desktops`](../skills/organize-desktops/SKILL.md) in this repository, because it changes together with `vd`. The marketplace carries a copy (without the evals), kept in sync by the `skill-sync` workflow: when a push to `main` changes `SKILL.md` or `scripts/`, it copies both to `plugins/organize-desktops/skills/organize-desktops/` in JKamsker/Skills, bumps the plugin's patch version in `plugin.json` and `marketplace.json`, and opens a pull request there. Users get the update once that pull request is merged. The workflow needs a token; see [development.md](development.md#skill-sync).
 
 ## Example prompts
 

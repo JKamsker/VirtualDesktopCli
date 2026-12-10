@@ -3,7 +3,8 @@ name: Build
 # One workflow for CI and releases. Every push and PR builds and tests. Publishing:
 #   - a push to main publishes a prerelease <base>-ci.<run number> to nuget.org (not when it only
 #     touched docs), so `dotnet tool update -g VirtualDesktopCli --prerelease` gets the latest build;
-#   - a v* tag publishes that version to nuget.org and creates a GitHub release.
+#   - a v* tag publishes that version to nuget.org and creates a GitHub release (notes from CHANGELOG.md,
+#     Scoop and winget manifests among its assets); a stable tag also submits to winget if WINGET_TOKEN is set.
 # Both publish only after the live smoke test (job `smoke`) passed on a real Windows desktop.
 # The file name and the `production` environment are part of the nuget.org Trusted Publishing
 # policy, so renaming either one breaks publishing.
@@ -218,6 +219,63 @@ jobs:
           foreach ($rid in 'win-x64', 'win-arm64') {
             dotnet publish src/Vd.Cli -c Release -r $rid --self-contained $versionArg `
               -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o "publish/$rid"
+          }
+
+      # Optional: Azure Trusted Signing (now "Artifact Signing") signs the standalone vd.exe of tags,
+      # before it is zipped. It needs three secrets (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET of
+      # an app registration with the "Artifact Signing Certificate Profile Signer" role) and three
+      # repository variables (AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_CERT_PROFILE).
+      # Without all six the zips stay unsigned. Pull requests and main builds never sign, and never see the
+      # secrets. Once configured, a failed signature fails the build, so a tag never ships unsigned by accident.
+      - name: Check for signing config
+        id: signing
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'JKamsker/VirtualDesktopCli'
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+        run: |
+          # Names only; the values never reach the log.
+          $names = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
+            'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_CERT_PROFILE'
+          $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing.Count -eq 0) {
+            "configured=true" >> $env:GITHUB_OUTPUT
+          } elseif ($missing.Count -lt $names.Count) {
+            Write-Host "::warning::Code signing is only partly configured (missing: $($missing -join ', ')); vd.exe stays unsigned."
+          } else {
+            Write-Host "Code signing is not configured; vd.exe stays unsigned."
+          }
+
+      - name: Sign vd.exe
+        if: steps.signing.outputs.configured == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0 (formerly azure/trusted-signing-action)
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE }}
+          files: |
+            ${{ github.workspace }}\publish\win-x64\vd.exe
+            ${{ github.workspace }}\publish\win-arm64\vd.exe
+          description: vd
+          description-url: https://github.com/JKamsker/VirtualDesktopCli
+
+      - name: Zip standalone builds
+        env:
+          SIGNED: ${{ steps.signing.outputs.configured }}
+        run: |
+          foreach ($rid in 'win-x64', 'win-arm64') {
+            if ($env:SIGNED -eq 'true') {
+              $signature = Get-AuthenticodeSignature "publish/$rid/vd.exe"
+              if ($signature.Status -ne 'Valid') { throw "publish/$rid/vd.exe: signature is $($signature.Status)." }
+              Write-Host "publish/$rid/vd.exe signed by $($signature.SignerCertificate.Subject)"
+            }
             Compress-Archive -Path "publish/$rid/*" -DestinationPath "artifacts/vd-$env:VERSION_LABEL-$rid.zip" -Force
           }
 
@@ -314,21 +372,62 @@ jobs:
     permissions:
       contents: write   # create the GitHub release
     steps:
+      # Only for CHANGELOG.md and packaging/; the release itself uses GH_TOKEN.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           name: packages
           path: artifacts
 
+      # vd.json (Scoop) and the winget manifests, filled from the templates in packaging/ with the hashes of
+      # the standalone zips; then SHA256SUMS.txt over every asset, where Scoop's autoupdate finds the hashes.
+      - name: Package manifests
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          ./packaging/New-PackageManifests.ps1 -Version $version -ZipDir artifacts -OutDir manifests
+          Copy-Item manifests/vd.json artifacts/vd.json
+          Compress-Archive -Path manifests/winget/* -DestinationPath "artifacts/winget-manifests-$version.zip" -Force
+          $sums = Get-ChildItem artifacts -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name |
+            ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          [IO.File]::WriteAllText("$PWD/artifacts/SHA256SUMS.txt", ($sums -join "`n") + "`n")
+          Get-Content artifacts/SHA256SUMS.txt
+
+      # The release body is the `## <version>` section of CHANGELOG.md, followed by the install notes. A tag
+      # without a section (a beta, say) gets GitHub's generated notes instead.
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          cat > notes.md <<'EOF'
+          version="${TAG#v}"
+          section=$(pwsh -NoProfile -File packaging/Get-ChangelogSection.ps1 -Version "$version")
+          generate=()
+          if [[ -n "$section" ]]; then
+            printf '%s\n\n' "$section" > notes.md
+          else
+            echo "::notice::CHANGELOG.md has no '## $version' section; using GitHub's generated release notes."
+            : > notes.md
+            generate=(--generate-notes)
+          fi
+          # Scoop installed from a URL updates from that URL: stable releases point at the latest release,
+          # prereleases at their own.
+          if [[ "$TAG" == *-* ]]; then
+            scoop_url="https://github.com/$REPO/releases/download/$TAG/vd.json"
+          else
+            scoop_url="https://github.com/$REPO/releases/latest/download/vd.json"
+          fi
+          cat >> notes.md <<'EOF'
           ## Install
 
           - **.NET tool:** `dotnet tool install -g VirtualDesktopCli` (or `dotnet tool update -g VirtualDesktopCli`)
+          - **Scoop:** `scoop install @SCOOP_URL@`
           - **Standalone:** unzip `vd-<version>-win-x64.zip` (or `-win-arm64`) anywhere; no .NET needed.
 
           Then run `vd setup` to connect your browsers for the `vd tab` commands.
@@ -338,7 +437,14 @@ jobs:
           - `vd-tabs-chromium.zip` — Edge, Chrome, Brave: unzip, then *Load unpacked* (Developer mode), or let `vd setup` guide you.
           - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (stable releases only, when signing is configured).
           - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`. Without the signed `.xpi`, `vd setup firefox` loads it as a temporary add-on, which Firefox removes when it restarts.
+
+          ## Package manifests
+
+          - `vd.json` — Scoop manifest for this release.
+          - `winget-manifests-<version>.zip` — winget manifests (`JKamsker.VirtualDesktopCli`) for this release.
+          - `SHA256SUMS.txt` — SHA-256 of every asset.
           EOF
+          sed -i "s|@SCOOP_URL@|$scoop_url|" notes.md
           # A re-run (after the release was created, say an asset upload failed) finds the release already there:
           # upload the assets again, replacing any of the same name, instead of failing on create.
           if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
@@ -347,6 +453,49 @@ jobs:
             exit 0
           fi
           # v1.2.3-beta.1 style tags become pre-releases.
-          prerelease=$([[ "$TAG" == *-* ]] && echo "--prerelease" || true)
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$TAG" artifacts/* --repo "$REPO" \
-            --title "$TAG" --notes-file notes.md --generate-notes $prerelease
+            --title "$TAG" --notes-file notes.md "${generate[@]}" "${prerelease[@]}"
+
+  # Optional: submits the winget manifests of a stable release to microsoft/winget-pkgs, as a pull request
+  # that Microsoft's bots and moderators review. Needs the secret WINGET_TOKEN, a classic personal access
+  # token with the public_repo scope (wingetcreate does not take fine-grained tokens); see docs/development.md.
+  # Without it the manifests are only release assets. A step's `if` cannot read secrets, so the first step
+  # only reports whether the token exists.
+  winget:
+    needs: release
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check for winget token
+        id: winget
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ($env:WINGET_TOKEN) {
+            "configured=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "::notice::WINGET_TOKEN is not set, so nothing is submitted to winget. The manifests are on the release."
+          }
+
+      - name: Submit to winget
+        if: steps.winget.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          # wingetcreate reads the token from here, so it is never on a command line.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          gh release download $env:TAG --repo $env:REPO --pattern "winget-manifests-$version.zip" --dir winget-download
+          Expand-Archive "winget-download/winget-manifests-$version.zip" -DestinationPath winget-manifests
+          # Pinned wingetcreate, checked against the SHA-256 GitHub lists for the v1.28.1.0 asset.
+          Invoke-WebRequest https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe -OutFile wingetcreate.exe
+          $hash = (Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash
+          if ($hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') { throw "wingetcreate.exe has SHA-256 $hash, not the pinned one." }
+          ./wingetcreate.exe submit --no-open --prtitle "New version: JKamsker.VirtualDesktopCli version $version" winget-manifests
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit failed (exit $LASTEXITCODE)." }

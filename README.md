@@ -41,7 +41,10 @@ dotnet tool install -g VirtualDesktopCli     # puts `vd` on your PATH
 
 To update later, run `dotnet tool update -g VirtualDesktopCli`. For the latest build from `main`, add `--prerelease`.
 
-No .NET? Every tagged release comes with a standalone `vd-<version>-win-x64.zip` (and `win-arm64`) on the [releases page](https://github.com/JKamsker/VirtualDesktopCli/releases/latest): unzip it anywhere and run `vd.exe`.
+Other ways to install, no .NET needed:
+
+- [Scoop](https://scoop.sh): `scoop install https://github.com/JKamsker/VirtualDesktopCli/releases/latest/download/vd.json` (update with `scoop update vd`).
+- Standalone: download `vd-<version>-win-x64.zip` (or `win-arm64`) from the [releases page](https://github.com/JKamsker/VirtualDesktopCli/releases/latest), unzip it anywhere and run `vd.exe`.
 
 Then run `vd doctor` to check that your machine is supported.
 

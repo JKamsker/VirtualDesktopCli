@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: JKamsker.VirtualDesktopCli
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: Jonas Kamsker
+PublisherUrl: https://github.com/JKamsker
+PublisherSupportUrl: https://github.com/JKamsker/VirtualDesktopCli/issues
+Author: Jonas Kamsker
+PackageName: VirtualDesktopCli
+PackageUrl: https://github.com/JKamsker/VirtualDesktopCli
+License: MIT
+LicenseUrl: https://github.com/JKamsker/VirtualDesktopCli/blob/main/LICENSE
+ShortDescription: Windows virtual desktops, windows and browser/Terminal tabs, from the command line.
+Description: |-
+  vd creates, names, switches and removes Windows virtual desktops, moves windows and browser or
+  Windows Terminal tabs between them, and applies whole layouts from a file that can be rolled back.
+  Run 'vd doctor' to check your machine and 'vd setup' to connect your browsers.
+Tags:
+- cli
+- tabs
+- virtual-desktop
+- virtual-desktops
+- window-management
+- windows-terminal
+ReleaseNotesUrl: https://github.com/JKamsker/VirtualDesktopCli/releases/tag/v{{VERSION}}
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

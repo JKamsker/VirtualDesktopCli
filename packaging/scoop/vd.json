@@ -1,0 +1,33 @@
+{
+    "version": "{{VERSION}}",
+    "description": "Manage Windows virtual desktops, windows and browser/Terminal tabs from the command line.",
+    "homepage": "https://github.com/JKamsker/VirtualDesktopCli",
+    "license": "MIT",
+    "notes": "Run 'vd doctor' to check that your machine is supported, and 'vd setup' to connect your browsers for the 'vd tab' commands.",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/JKamsker/VirtualDesktopCli/releases/download/v{{VERSION}}/vd-{{VERSION}}-win-x64.zip",
+            "hash": "{{SHA256_X64}}"
+        },
+        "arm64": {
+            "url": "https://github.com/JKamsker/VirtualDesktopCli/releases/download/v{{VERSION}}/vd-{{VERSION}}-win-arm64.zip",
+            "hash": "{{SHA256_ARM64}}"
+        }
+    },
+    "bin": "vd.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/JKamsker/VirtualDesktopCli/releases/download/v$version/vd-$version-win-x64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/JKamsker/VirtualDesktopCli/releases/download/v$version/vd-$version-win-arm64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt",
+            "regex": "$sha256\\s+$basename"
+        }
+    }
+}

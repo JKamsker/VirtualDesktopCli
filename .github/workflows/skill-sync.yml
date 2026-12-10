@@ -1,0 +1,122 @@
+name: Skill sync
+
+# Copies the organize-desktops skill to the JKamsker/Skills marketplace when it changes on main: SKILL.md
+# and scripts/ go to plugins/organize-desktops/skills/organize-desktops/ there, the plugin's patch version
+# goes up in plugin.json and marketplace.json, and a pull request is opened (branch skill-sync/<sha>).
+# Older open skill-sync pull requests are closed, since the newest one carries the whole skill.
+# Needs the secret SKILLS_SYNC_TOKEN (see docs/development.md); without it a run only leaves a notice.
+# Pull requests never trigger this workflow, so they never see the token.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - skills/organize-desktops/SKILL.md
+      - skills/organize-desktops/scripts/**
+  workflow_dispatch:   # to sync again by hand, from main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skill-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'JKamsker/VirtualDesktopCli' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # A step's `if` cannot read secrets, so this step only reports whether the token exists.
+      - name: Check for token
+        id: token
+        env:
+          SKILLS_SYNC_TOKEN: ${{ secrets.SKILLS_SYNC_TOKEN }}
+        run: |
+          if [[ -n "$SKILLS_SYNC_TOKEN" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::SKILLS_SYNC_TOKEN is not set, so the skill is not synced to JKamsker/Skills (see docs/development.md)."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.configured == 'true'
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Open a pull request in JKamsker/Skills
+        if: steps.token.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SKILLS_SYNC_TOKEN }}
+          TARGET: JKamsker/Skills
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          src="$PWD/source/skills/organize-desktops"
+          gh repo clone "$TARGET" target -- --depth 1
+          gh auth setup-git   # git push authenticates through gh and GH_TOKEN; the token is never written to disk
+          cd target
+          base=$(git rev-parse --abbrev-ref HEAD)
+          dest=plugins/organize-desktops/skills/organize-desktops
+          plugin=plugins/organize-desktops/.claude-plugin/plugin.json
+          market=.claude-plugin/marketplace.json
+          for path in "$dest" "$plugin" "$market"; do
+            [[ -e "$path" ]] || { echo "::error::$TARGET has no $path; update this workflow to its new layout."; exit 1; }
+          done
+
+          # Mirror SKILL.md and scripts/ (deleted scripts go too); the rest of the folder (agents/) stays.
+          cp "$src/SKILL.md" "$dest/SKILL.md"
+          rm -rf "$dest/scripts"
+          cp -R "$src/scripts" "$dest/scripts"
+          git add -A "$dest"
+          if git diff --cached --quiet; then
+            echo "::notice::$TARGET already has this SKILL.md and scripts/; nothing to sync."
+            exit 0
+          fi
+
+          # Next patch version. Only the two version lines change: jq would reformat the whole files.
+          current=$(jq -r .version "$plugin")
+          [[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::$plugin has version '$current', not like 1.2.3."; exit 1; }
+          next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          sed -i -E "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$next\"/" "$plugin"
+          # In marketplace.json: the first "version" line from the organize-desktops entry's "name" on.
+          sed -i -E "/\"name\": *\"organize-desktops\"/,/\"version\": *\"/s/\"version\": *\"[^\"]*\"/\"version\": \"$next\"/" "$market"
+          # Check: both versions bumped, nothing else in marketplace.json changed.
+          jq -e --arg v "$next" '.version == $v' "$plugin" > /dev/null
+          jq -e --arg v "$next" '[.plugins[] | select(.name == "organize-desktops") | .version] == [$v]' "$market" > /dev/null
+          strip='del(.plugins[] | select(.name == "organize-desktops") | .version)'
+          diff <(git show "HEAD:$market" | jq -S "$strip") <(jq -S "$strip" "$market") > /dev/null ||
+            { echo "::error::Bumping the version changed more than the organize-desktops entry of $market."; exit 1; }
+          git add "$plugin" "$market"
+
+          branch="skill-sync/$SHA"
+          git switch -c "$branch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "organize-desktops $next: sync skill from VirtualDesktopCli@${SHA:0:12}" -m "Source: $SOURCE_URL"
+          git push --force origin "$branch"   # the branch belongs to this workflow; a re-run replaces it
+
+          url=$(gh pr list --repo "$TARGET" --head "$branch" --state open --json url --jq '.[0].url // empty')
+          if [[ -z "$url" ]]; then
+            body=$(printf '%s\n' \
+              "Syncs the organize-desktops skill from $SOURCE_URL." \
+              "" \
+              "- Copies \`SKILL.md\` and \`scripts/\` to \`$dest/\`." \
+              "- Bumps the plugin version $current -> $next in \`$plugin\` and \`$market\`." \
+              "" \
+              "Opened by the [skill-sync workflow]($RUN_URL) of JKamsker/VirtualDesktopCli.")
+            url=$(gh pr create --repo "$TARGET" --base "$base" --head "$branch" \
+              --title "organize-desktops $next: sync from VirtualDesktopCli@${SHA:0:12}" --body "$body")
+          fi
+          echo "::notice::Pull request: $url"
+
+          # The newest pull request carries the whole skill, so older open ones are superseded.
+          number="${url##*/}"
+          gh pr list --repo "$TARGET" --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName | startswith(\"skill-sync/\")) | select(.number != $number) | .number" |
+          while read -r old; do
+            gh pr close "$old" --repo "$TARGET" --delete-branch --comment "Superseded by #$number."
+          done

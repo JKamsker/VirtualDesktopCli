@@ -57,6 +57,7 @@ extension/              the browser extension (one background.js, a manifest per
 tests/Vd.Cli.Tests/     runs the real command tree against in-memory fakes (shell, browsers, Terminal)
 tests/smoke/            live smoke test for CI runners and throwaway VMs
 skills/organize-desktops/   the Claude skill (see agent-skill.md)
+packaging/              release notes from CHANGELOG.md; Scoop and winget manifest templates and their generator
 ```
 
 ## Releasing
@@ -124,11 +125,60 @@ For tags and `main` builds, the workflow:
 3. **Packs**, and pushes to nuget.org via [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored. Only one publish per branch or tag runs at a time, and a running one is never cancelled (see above for what happens to waiting ones).
 4. **Creates a GitHub release** (tags only) with:
    - the `.nupkg`
-   - standalone `vd-<version>-win-x64.zip` and `vd-<version>-win-arm64.zip`
+   - standalone `vd-<version>-win-x64.zip` and `vd-<version>-win-arm64.zip` (`vd.exe` signed, when [code signing](#code-signing) is configured)
    - `vd-tabs-chromium.zip` and `vd-tabs-firefox.zip`
    - the signed `vd-tabs-firefox.xpi` (stable releases, when signing is configured)
+   - `vd.json`, the [Scoop](#scoop) manifest, and `winget-manifests-<version>.zip`, the [winget](#winget) manifests
+   - `SHA256SUMS.txt`, the SHA-256 of every asset
 
-   Tags with a `-` (like `v1.2.3-beta.1`) become GitHub prereleases.
+   Tags with a `-` (like `v1.2.3-beta.1`) become GitHub prereleases. The release text is the `## <version>` section of `CHANGELOG.md` (so write it before tagging), followed by install notes. A tag without such a section, like most betas, gets GitHub's generated notes instead. To preview the text: `./packaging/Get-ChangelogSection.ps1 -Version 0.2.0`.
+5. **Submits to winget** (stable tags, when `WINGET_TOKEN` is set; see [winget](#winget)).
+
+### Package managers and signing
+
+All of these are optional. Each one checks for its secrets first and is skipped, with a notice in the run, when they are missing. None of them run for pull requests, so pull requests never see the secrets. Secrets and variables live under Settings > Secrets and variables > Actions.
+
+#### Scoop
+
+Needs nothing. The release job fills `packaging/scoop/vd.json` (a template) with the version and the hashes of the two zips, and attaches it to the release, so users install with:
+
+```powershell
+scoop install https://github.com/JKamsker/VirtualDesktopCli/releases/latest/download/vd.json
+```
+
+Scoop remembers that URL, so `scoop update vd` picks up the next stable release. The manifest also has `checkver` and `autoupdate` (hashes from `SHA256SUMS.txt`), in case it is ever added to a bucket. To build the manifests from local zips: `./packaging/New-PackageManifests.ps1 -Version 0.2.0 -ZipDir artifacts -OutDir manifests`.
+
+#### winget
+
+The release job fills the templates in `packaging/winget/` (package `JKamsker.VirtualDesktopCli`, schema 1.10, a zip with a portable `vd.exe` and the command alias `vd`, x64 and arm64) and attaches them as `winget-manifests-<version>.zip`. Check them locally with `winget validate --manifest <folder>`.
+
+To submit stable releases to winget automatically:
+
+1. Create a **classic** personal access token with the `public_repo` scope (wingetcreate doesn't accept fine-grained tokens). The account it belongs to gets a fork of `microsoft/winget-pkgs`.
+2. Add it as the repository secret `WINGET_TOKEN`.
+
+From then on, the `winget` job of every stable tag runs `wingetcreate submit` (a pinned version, checked by its hash), which opens a pull request in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). Microsoft's validation bots and moderators review it; the first submission of the package takes the longest. Once merged, `winget install JKamsker.VirtualDesktopCli` works. Prereleases are never submitted. To submit a release that is already out, download its manifests zip and run `wingetcreate submit <folder>` yourself.
+
+#### Code signing
+
+The standalone `vd.exe` of a tag can be signed with [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/) (formerly Trusted Signing) before it is zipped. The `.nupkg` and `main` builds are not signed. You need a signing account with a certificate profile, and an app registration (service principal) with the *Artifact Signing Certificate Profile Signer* role on that profile. Then add:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `AZURE_TENANT_ID` | secret | the tenant (directory) id |
+| `AZURE_CLIENT_ID` | secret | the app registration's client id |
+| `AZURE_CLIENT_SECRET` | secret | a client secret of the app registration |
+| `AZURE_SIGNING_ENDPOINT` | variable | the account's region endpoint, e.g. `https://weu.codesigning.azure.net/` |
+| `AZURE_SIGNING_ACCOUNT` | variable | the signing account name |
+| `AZURE_SIGNING_CERT_PROFILE` | variable | the certificate profile name |
+
+With all six, tags sign both `vd.exe` files and check the signatures; with some missing, the run warns and stays unsigned. Once configured, a failed signature fails the build, so nothing is published. The workflow uses a client secret rather than OIDC: OIDC would need `id-token: write` on the build job, which also builds pull requests.
+
+#### Skill sync
+
+`.github/workflows/skill-sync.yml` keeps the [organize-desktops](agent-skill.md) copy in [JKamsker/Skills](https://github.com/JKamsker/Skills) up to date. When a push to `main` changes `skills/organize-desktops/SKILL.md` or `skills/organize-desktops/scripts/`, it copies both to `plugins/organize-desktops/skills/organize-desktops/` there, bumps the plugin's patch version in `plugins/organize-desktops/.claude-plugin/plugin.json` and in the organize-desktops entry of `.claude-plugin/marketplace.json`, and opens a pull request from the branch `skill-sync/<commit>`, linking the source commit. If the files are already identical it stops with a notice. Older open skill-sync pull requests are closed, since the newest one carries the whole skill. It can also be started by hand (Actions > Skill sync > Run workflow).
+
+It needs the secret `SKILLS_SYNC_TOKEN`: a fine-grained personal access token for JKamsker/Skills only, with *Contents: Read and write* and *Pull requests: Read and write*. Without it the workflow only leaves a notice.
 
 The signed `.xpi` is also bundled inside the tool, so `vd setup` can hand it straight to Firefox, and the add-on stays installed. Without the `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` secrets a stable release has no signed `.xpi`, and `vd setup firefox` falls back to a temporary add-on that Firefox removes on every restart. This repository has no such secrets yet, so to ship a permanent Firefox add-on, a maintainer adds them (Settings > Secrets and variables > Actions) before tagging.
 

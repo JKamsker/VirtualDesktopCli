@@ -32,6 +32,12 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
 }
 if ($ReleaseDate -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "ReleaseDate '$ReleaseDate' is not like 2026-12-31." }
 
+# Absolute paths first: the [IO.File] calls below resolve a relative path against the process's directory,
+# which is not PowerShell's current location once a script has run Set-Location.
+$ZipDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ZipDir)
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+if (-not (Test-Path -LiteralPath $ZipDir -PathType Container)) { throw "ZipDir '$ZipDir' is not a folder." }
+
 $values = @{ VERSION = $Version; RELEASE_DATE = $ReleaseDate }
 foreach ($arch in @(@{ Key = 'X64'; Rid = 'win-x64' }, @{ Key = 'ARM64'; Rid = 'win-arm64' })) {
     $zip = Join-Path $ZipDir "vd-$Version-$($arch.Rid).zip"

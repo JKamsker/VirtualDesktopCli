@@ -82,11 +82,19 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
             1 => " 1 of them starts a program.",
             var n => $" {n} of them start programs.",
         };
-        guard.Authorize(settings.Yes, (changes.Count == 1 ? "Apply 1 change?" : $"Apply {changes.Count} changes?") + starts);
 
-        // A layout file can run programs: whoever did not see the plan (--yes, JSON) still gets the exact commands.
+        // A layout file can run programs: whoever did not see the plan (--yes, --quiet, JSON) still gets the exact
+        // commands, before anything starts. --quiet does not hide them: they go to stderr regardless.
         if (launches.Count > 0 && !showPlan)
-            runtime.Warn($"{Path.GetFileName(settings.File)} starts {string.Join("; ", launches.Select(l => l.Command.Display))}");
+        {
+            var commands = $"{Path.GetFileName(settings.File)} starts {string.Join("; ", launches.Select(l => l.Command.Display))}";
+            if (runtime.IsJson)
+                runtime.Warn(commands);
+            else
+                runtime.Err.MarkupLineInterpolated($"[yellow]warning:[/] {commands}");
+        }
+
+        guard.Authorize(settings.Yes, (changes.Count == 1 ? "Apply 1 change?" : $"Apply {changes.Count} changes?") + starts);
 
         var outcome = executor.Apply(plan);
         var failed = outcome.Failed.Select(f => new FailedChangeView(f.Change, f.Error.Message)).ToList();

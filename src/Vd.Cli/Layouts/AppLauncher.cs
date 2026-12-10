@@ -18,6 +18,19 @@ public sealed record LaunchCommand(string Executable, IReadOnlyList<string> Argu
 
     /// <summary>Asks a browser for a new window, so the page lands on the current desktop and nowhere else.</summary>
     public static string NewWindowFlag(string browser) => browser == "firefox" ? "-new-window" : "--new-window";
+
+    /// <summary>What cmd.exe reads as more than text in a batch file's arguments; no quoting makes all of them safe.</summary>
+    public static readonly char[] BatchSpecial = ['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'];
+
+    /// <summary>Whether Windows runs <paramref name="executable"/> through cmd.exe (a .cmd or .bat file).</summary>
+    public static bool IsBatch(string executable) => Path.GetExtension(executable).ToLowerInvariant() is ".cmd" or ".bat";
+
+    /// <summary>
+    /// The first argument cmd.exe would not pass through as text when <paramref name="executable"/> is a batch file
+    /// (cmd.exe re-reads the whole command line, so <c>a&amp;calc</c> would run calc), or null when all are safe.
+    /// </summary>
+    public static string? UnsafeBatchArgument(string executable, IReadOnlyList<string> arguments) =>
+        IsBatch(executable) ? arguments.FirstOrDefault(a => a.IndexOfAny(BatchSpecial) >= 0) : null;
 }
 
 /// <summary>Finds and starts the programs of <c>launch:</c> entries. Tests use a fake that starts nothing.</summary>
@@ -95,8 +108,16 @@ internal sealed class SystemAppLauncher : IAppLauncher
         {
             start = new ProcessStartInfo(command.Executable) { UseShellExecute = true };
         }
-        else if (Path.GetExtension(command.Executable).ToLowerInvariant() is ".cmd" or ".bat")
+        else if (LaunchCommand.IsBatch(command.Executable))
         {
+            // cmd.exe runs it and reads the arguments again, as commands; the plan refused these already.
+            if (LaunchCommand.UnsafeBatchArgument(command.Executable, command.Arguments) is { } unsafeArgument)
+            {
+                throw CliException.Conflict(
+                    $"Did not start {command.Display}: it is a batch file, and cmd.exe would run part of the argument '{unsafeArgument}' as a command.",
+                    "Leave & | < > ^ % ! \" and line breaks out of the arguments of a .cmd or .bat program, or run the program it starts directly.");
+            }
+
             // Launcher scripts (code.cmd and friends) start the real program and exit; they get a console of their
             // own that nobody sees, instead of sharing (and printing into) vd's.
             start = new ProcessStartInfo(command.Executable, command.ArgumentText) { UseShellExecute = false, CreateNoWindow = true };

@@ -33,6 +33,12 @@ public interface IVirtualDesktopShell
 
     /// <summary>Restores the window if minimized and brings it to the foreground.</summary>
     void FocusWindow(nint handle);
+
+    /// <summary>
+    /// Drops the connection to the shell, so the next call connects again. A long-running caller (layout watch) uses
+    /// it after a failure: when Explorer restarts, the old connection stays broken for good.
+    /// </summary>
+    void Reconnect();
 }
 
 public sealed record WindowFrame(int Left, int Top, int Width, int Height, int Dpi);

@@ -90,5 +90,23 @@ internal sealed class FakeWatchAutostart : IWatchAutostart
         return had;
     }
 
-    public void StartHidden(IReadOnlyList<string> arguments) => Hidden.Add(arguments);
+    /// <summary>What the started vd does: hold the watch lock (as a running watch does), exit, or nothing (still starting).</summary>
+    public Func<IReadOnlyList<string>, FakeBackgroundProcess>? OnStartHidden { get; set; }
+
+    public IBackgroundProcess StartHidden(IReadOnlyList<string> arguments)
+    {
+        Hidden.Add(arguments);
+        return OnStartHidden?.Invoke(arguments) ?? new FakeBackgroundProcess();
+    }
+}
+
+internal sealed class FakeBackgroundProcess : IBackgroundProcess
+{
+    public bool HasExited { get; set; }
+
+    public int ExitCode { get; set; }
+
+    public void Dispose()
+    {
+    }
 }

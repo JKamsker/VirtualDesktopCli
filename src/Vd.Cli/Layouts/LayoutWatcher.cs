@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Vd.Cli.Common;
 using Vd.Cli.Desktops;
 using Vd.Cli.Shell;
@@ -29,7 +30,8 @@ public sealed record WatchEvent(
     int? Failed = null);
 
 /// <summary>How a watch session ended.</summary>
-public sealed record WatchSummary(int Moved, int Failed, int Created, string? Journal);
+/// <param name="Error">Set when the watch gave up: the shell (or the journal) failed <see cref="LayoutWatcher.MaxFailures"/> looks in a row.</param>
+public sealed record WatchSummary(int Moved, int Failed, int Created, string? Journal, CliException? Error = null);
 
 /// <summary>
 /// Keeps a layout's window rules applied to windows that appear while it runs. It looks at the windows every
@@ -50,6 +52,21 @@ public sealed class LayoutWatcher(
     /// <summary>A new window is placed when it matches a rule within this time; titles often settle a moment after a window opens.</summary>
     public static readonly TimeSpan Pending = TimeSpan.FromMinutes(1);
 
+    /// <summary>Looks that fail in a row before the watch gives up; with <see cref="MaxBackoff"/> that is about three minutes.</summary>
+    public const int MaxFailures = 10;
+
+    /// <summary>The wait after the first failed look; it doubles with every further one, up to <see cref="MaxBackoff"/>.</summary>
+    public static readonly TimeSpan FirstBackoff = TimeSpan.FromSeconds(2);
+
+    public static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Watches until <paramref name="cancellationToken"/> stops it. A look that fails (Explorer restarted, the shell
+    /// is busy, the journal could not be written) does not end the watch: it is reported as a <c>failed</c> event,
+    /// the shell connection is dropped so the next look connects anew, and the next look waits longer
+    /// (<see cref="FirstBackoff"/> doubling up to <see cref="MaxBackoff"/>). After <see cref="MaxFailures"/> failed
+    /// looks in a row the watch stops, and <see cref="WatchSummary.Error"/> says why.
+    /// </summary>
     public WatchSummary Run(WatchOptions options, Action<WatchEvent> emit, CancellationToken cancellationToken)
     {
         var session = new Session(options, emit, clock);
@@ -58,20 +75,54 @@ public sealed class LayoutWatcher(
             ? $"dry run: watching {Path.GetFileName(options.File)} every {Seconds(options.Interval)}; moves nothing. Ctrl+C stops."
             : $"Watching {Path.GetFileName(options.File)} every {Seconds(options.Interval)} for new windows. Ctrl+C stops.");
 
-        if (!options.Existing)
-        {
-            foreach (var window in shell.GetWindows())
-                session.Track(window).Done = true;
-        }
-
+        // The windows open at the start are left alone; taken with the first look that reaches the shell.
+        var baseline = !options.Existing;
+        var failures = 0;
+        CliException? gaveUp = null;
+        var delay = options.Interval;
         do
         {
             Reload(session);
-            Look(session);
-        }
-        while (clock.Wait(options.Interval, cancellationToken));
+            try
+            {
+                if (baseline)
+                {
+                    foreach (var window in shell.GetWindows())
+                        session.Track(window).Done = true;
+                    baseline = false;
+                }
 
-        var summary = new WatchSummary(session.Moved, session.Failed, session.Created, session.Record?.Id);
+                Look(session);
+                if (failures > 0)
+                    session.Emit("note", $"The virtual desktop shell answers again after {Count(failures, "failed look")}; watching on.");
+                failures = 0;
+                delay = options.Interval;
+            }
+            catch (Exception ex) when (IsLookFailure(ex))
+            {
+                failures++;
+                var error = ex as CliException ?? CliException.Shell($"Virtual desktop shell call failed. (HRESULT 0x{ex.HResult:X8})", null, ex);
+                runtime.Trace($"watch: look {failures} failed: {ex}");
+
+                // Explorer restarted, most likely: the old connection never works again, so the next look connects anew.
+                shell.Reconnect();
+                if (failures >= MaxFailures)
+                {
+                    gaveUp = new CliException(error.Kind, error.ExitCode,
+                        $"vd layout watch stopped: {failures} looks at the windows failed in a row. The last error: {error.Message}",
+                        $"Check 'vd doctor', then start the watch again ('vd layout watch {CommandLine.Quote(options.File)}', or sign in again for the autostart).",
+                        error);
+                    session.Emit("failed", $"Giving up after {Count(failures, "failed look")} in a row: {error.Message}");
+                    break;
+                }
+
+                delay = Backoff(failures, options.Interval);
+                session.Emit("failed", $"could not look at the windows ({failures} of {MaxFailures} in a row before giving up): {error.Message} Trying again in {Seconds(delay)}.");
+            }
+        }
+        while (clock.Wait(delay, cancellationToken));
+
+        var summary = new WatchSummary(session.Moved, session.Failed, session.Created, session.Record?.Id, gaveUp);
         var undo = summary.Journal is { } id ? $" Undo with 'vd layout rollback {id}'." : string.Empty;
         session.Emit("stopped", options.DryRun
             ? $"Stopped watching {Path.GetFileName(options.File)}: would have moved {Count(session.Moved, "window")}."
@@ -79,6 +130,20 @@ public sealed class LayoutWatcher(
                 + (session.Failed > 0 ? $", {session.Failed} failed" : string.Empty) + $".{undo}",
             new WatchEvent("stopped", clock.Now, string.Empty, options.DryRun, Journal: summary.Journal, Moved: summary.Moved, Failed: summary.Failed));
         return summary;
+    }
+
+    /// <summary>
+    /// What a look can run into while Windows is fine otherwise: classified errors (the shell, the journal), and the
+    /// COM and IO failures the shell normally maps to them. Anything else is a bug and ends the watch.
+    /// </summary>
+    private static bool IsLookFailure(Exception ex) =>
+        ex is CliException or ExternalException or IOException or UnauthorizedAccessException or InvalidCastException;
+
+    /// <summary>2s, 4s, 8s, 16s, then 30s; never shorter than the interval.</summary>
+    public static TimeSpan Backoff(int failures, TimeSpan interval)
+    {
+        var seconds = Math.Min(MaxBackoff.TotalSeconds, FirstBackoff.TotalSeconds * Math.Pow(2, Math.Min(failures - 1, 10)));
+        return TimeSpan.FromSeconds(Math.Max(seconds, interval.TotalSeconds));
     }
 
     /// <summary>A file edited while vd watches takes effect on the next look; a broken edit keeps the old rules.</summary>
@@ -103,8 +168,10 @@ public sealed class LayoutWatcher(
         }
         catch (CliException ex)
         {
+            // Reported for every edit that fails, even with the same mistake as before: the user saved again and
+            // expects to hear whether it worked.
             session.Written = written;
-            session.Note($"{ex.Message} vd keeps the rules it had.");
+            session.Emit("note", $"{ex.Message} vd keeps the rules it had.");
         }
     }
 
@@ -122,21 +189,31 @@ public sealed class LayoutWatcher(
             if (tracked.Done)
                 continue;
 
-            // Too late, moved by the user (or another program), or pinned: never touched again.
-            if (clock.Now - tracked.FirstSeen > Pending || window.DesktopId != tracked.FirstDesktop || window.IsOnAllDesktops)
+            // Too late, or moved by the user (or another program): never touched again.
+            if (clock.Now - tracked.FirstSeen > Pending || window.DesktopId != tracked.FirstDesktop)
             {
                 tracked.Done = true;
                 continue;
             }
 
             var rules = session.Rules.Where(r => WindowSelector.Matches(r.Query, window)).ToList();
+
+            // Pinned: on every desktop already, so a rule cannot move it; said once, if a rule wants it.
+            if (window.IsOnAllDesktops)
+            {
+                tracked.Done = true;
+                if (rules.Count > 0)
+                    session.WindowNote($"{Describe(window)} is pinned to all desktops, so rule '{rules[0].Rule.Match}' (line {rules[0].Rule.Line}) leaves it where it is.");
+                continue;
+            }
+
             if (rules.Count == 0)
                 continue; // not yet: its title may still change
 
             tracked.Done = true;
             if (rules.Select(r => r.Desktop).Distinct().Count() > 1)
             {
-                session.Note($"{Describe(window)} matches rules of two desktops ({string.Join(" and ", rules.DistinctBy(r => r.Desktop).Select(r => $"'{r.Rule.Match}' (line {r.Rule.Line}, {r.Desktop.Name})"))}); left where it is.");
+                session.WindowNote($"{Describe(window)} matches rules of two desktops ({string.Join(" and ", rules.DistinctBy(r => r.Desktop).Select(r => $"'{r.Rule.Match}' (line {r.Rule.Line}, {r.Desktop.Name})"))}); left where it is.");
                 continue;
             }
 
@@ -144,7 +221,7 @@ public sealed class LayoutWatcher(
             var target = Target(session, rule.Desktop, desktops);
             if (target is null && !session.Options.CreateDesktops)
             {
-                session.Note($"Desktop '{rule.Desktop.Name}' (line {rule.Desktop.Line}) does not exist, so {Describe(window)} stays where it is. Pass --create-desktops to create it.");
+                session.WindowNote($"Desktop '{rule.Desktop.Name}' (line {rule.Desktop.Line}) does not exist, so {Describe(window)} stays where it is. Pass --create-desktops to create it.");
                 continue;
             }
 
@@ -406,11 +483,18 @@ public sealed class LayoutWatcher(
             return Record;
         }
 
+        /// <summary>A note about the layout, said once per session (the file's rules are few, so this set stays small).</summary>
         public void Note(string message)
         {
             if (_notes.Add(message))
                 Emit("note", message);
         }
+
+        /// <summary>
+        /// A note about one window. Nothing is kept: the window is done once it is noted, so it is never noted twice,
+        /// and a long watch with thousands of windows coming and going holds no message per window.
+        /// </summary>
+        public void WindowNote(string message) => Emit("note", message);
 
         public void Emit(string name, string text, WatchEvent? details = null) =>
             emit((details ?? new WatchEvent(name, clock.Now, string.Empty, Options.DryRun)) with { Event = name, Text = text, Time = clock.Now, DryRun = Options.DryRun });

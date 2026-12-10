@@ -3,7 +3,8 @@ name: Skill sync
 # Copies the organize-desktops skill to the JKamsker/Skills marketplace when it changes on main: SKILL.md
 # and scripts/ go to plugins/organize-desktops/skills/organize-desktops/ there, the plugin's patch version
 # goes up in plugin.json and marketplace.json, and a pull request is opened (branch skill-sync/<sha>).
-# Older open skill-sync pull requests are closed, since the newest one carries the whole skill.
+# Older open skill-sync pull requests that it opened itself (same repository, same account) are closed,
+# since the newest one carries the whole skill.
 # Needs the secret SKILLS_SYNC_TOKEN (see docs/development.md); without it a run only leaves a notice.
 # Pull requests never trigger this workflow, so they never see the token.
 
@@ -113,10 +114,15 @@ jobs:
           fi
           echo "::notice::Pull request: $url"
 
-          # The newest pull request carries the whole skill, so older open ones are superseded.
+          # The newest pull request carries the whole skill, so older open ones are superseded. Only pull requests
+          # this workflow opened: from a branch of the target repository itself, by the token's own account. A
+          # fork's pull request with a skill-sync/ branch name is someone else's and stays open.
           number="${url##*/}"
-          gh pr list --repo "$TARGET" --state open --json number,headRefName \
-            --jq ".[] | select(.headRefName | startswith(\"skill-sync/\")) | select(.number != $number) | .number" |
+          me=$(gh api user --jq .login)
+          [[ "$me" =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || { echo "::error::Unexpected account name '$me' for the token."; exit 1; }
+          gh pr list --repo "$TARGET" --state open --limit 100 --json number,headRefName,isCrossRepository,author \
+            --jq ".[] | select(.headRefName | startswith(\"skill-sync/\")) | select(.isCrossRepository | not)
+              | select(.author.login == \"$me\") | select(.number != $number) | .number" |
           while read -r old; do
             gh pr close "$old" --repo "$TARGET" --delete-branch --comment "Superseded by #$number."
           done

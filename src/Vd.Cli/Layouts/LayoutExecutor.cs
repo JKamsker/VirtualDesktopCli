@@ -40,6 +40,7 @@ public sealed class LayoutExecutor(
         };
 
         var created = new Dictionary<PlannedDesktop, Guid>();
+        var placed = new Placed();
         var views = LayoutFormat.Views(plan).Select(v => v with { Status = LayoutJournalStep.PendingStatus }).ToArray();
         var failed = new List<(ChangeView, CliException)>();
         var origin = shell.CurrentDesktopId();
@@ -51,7 +52,7 @@ public sealed class LayoutExecutor(
                 record.Steps.Add(step);
                 try
                 {
-                    var change = Prepare(plan.Changes[i], step, created, record);
+                    var change = Prepare(plan.Changes[i], step, created, record, placed);
 
                     // Recorded before it happens: an interrupted run can still be rolled back.
                     journal.Save(record);
@@ -80,7 +81,7 @@ public sealed class LayoutExecutor(
     }
 
     /// <summary>Fills the journal step from the live state and returns the change itself.</summary>
-    private Action Prepare(LayoutChange change, LayoutJournalStep step, Dictionary<PlannedDesktop, Guid> created, LayoutJournalRecord record)
+    private Action Prepare(LayoutChange change, LayoutJournalStep step, Dictionary<PlannedDesktop, Guid> created, LayoutJournalRecord record, Placed placed)
     {
         switch (change)
         {
@@ -142,7 +143,11 @@ public sealed class LayoutExecutor(
             {
                 var desktop = Desktop(t.Desktop, created);
                 RecordTabs(step, t.Step, desktop.Id);
-                return () => MoveTabs(step, t.Step, desktop);
+                return () =>
+                {
+                    MoveTabs(step, t.Step, desktop);
+                    placed.Add(t.Step);
+                };
             }
 
             case LaunchChange l:
@@ -150,7 +155,7 @@ public sealed class LayoutExecutor(
                 var desktop = Desktop(l.Desktop, created);
                 step.Command = l.Command.Display;
                 step.ToDesktopId = desktop.Id;
-                return () => Launch(l, desktop, step, record);
+                return () => Launch(l, desktop, step, record, placed);
             }
 
             case MoveWindowChange w:
@@ -163,7 +168,11 @@ public sealed class LayoutExecutor(
                 step.Title = window.Title;
                 step.FromDesktopId = window.DesktopId;
                 step.ToDesktopId = desktop.Id;
-                return () => shell.MoveWindow(window.Handle, desktop.Id);
+                return () =>
+                {
+                    shell.MoveWindow(window.Handle, desktop.Id);
+                    placed.Windows.Add(window.Handle);
+                };
             }
 
             default:
@@ -218,7 +227,12 @@ public sealed class LayoutExecutor(
     /// recognizes it by and moves that the way any other window or tab moves. Running out of time fails the change,
     /// not the apply.
     /// </summary>
-    private void Launch(LaunchChange change, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record)
+    /// <remarks>
+    /// A window or tab this apply placed already (by a rule or an earlier launch) is never taken. One that appeared
+    /// after the start is preferred; one that was there before (a single-instance program that reused its window)
+    /// is only taken when the time is up and nothing new showed up.
+    /// </remarks>
+    private void Launch(LaunchChange change, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, Placed placed)
     {
         var entry = change.Launch;
         var browser = change.Command.Browser;
@@ -231,41 +245,53 @@ public sealed class LayoutExecutor(
         journal.Save(record);
 
         var deadline = clock.Now + entry.Timeout;
-        while (!(entry.IsUrl ? PlacePage(entry, browser, desktop, step, record, windowsBefore, tabsBefore) : PlaceWindow(entry, desktop, step, record, windowsBefore)))
+        while (true)
         {
-            if (clock.Now >= deadline || !clock.Wait(LaunchPoll, CancellationToken.None))
+            var last = clock.Now >= deadline;
+            if (entry.IsUrl
+                    ? PlacePage(entry, browser, desktop, step, record, windowsBefore, tabsBefore, placed, takeOld: last)
+                    : PlaceWindow(entry, desktop, step, record, windowsBefore, placed, takeOld: last))
+                return;
+
+            if (last || !clock.Wait(LaunchPoll, CancellationToken.None))
             {
+                var what = entry.IsUrl ? "tab" : "window";
+                var redirect = entry.IsUrl
+                    ? $" A page that redirects (to a sign-in page, another host or path) is not found by its URL: set 'tab:' (line {entry.Line}) to what the tab shows once it has loaded, e.g. domain:HOST or title:TEXT."
+                    : string.Empty;
                 throw CliException.Conflict(
                     $"Started {change.Command.Display}, but nothing matching '{entry.Match}' showed up within {entry.Timeout.TotalSeconds:0}s, so nothing was moved. It keeps running.",
-                    $"If it starts slowly, raise 'timeout:' (line {entry.Line}). Otherwise check what it opens with 'vd {(entry.IsUrl ? "tab" : "window")} list' and fix '{(entry.IsUrl ? "tab" : "window")}:'.");
+                    $"If it starts slowly, raise 'timeout:' (line {entry.Line}). Otherwise check what it opens with 'vd {what} list' and fix '{what}:'.{redirect}");
             }
         }
     }
 
-    private bool PlaceWindow(LayoutLaunch entry, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, HashSet<nint> before)
+    private bool PlaceWindow(LayoutLaunch entry, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, HashSet<nint> before, Placed placed, bool takeOld)
     {
         var query = WindowSelector.Parse(entry.Match);
-        var window = shell.GetWindows()
-            .Where(w => WindowSelector.Matches(query, w))
-            .OrderBy(w => before.Contains(w.Handle))
-            .FirstOrDefault();
+        var matches = shell.GetWindows()
+            .Where(w => !placed.Windows.Contains(w.Handle) && WindowSelector.Matches(query, w))
+            .ToList();
+        var window = matches.FirstOrDefault(w => !before.Contains(w.Handle)) ?? (takeOld ? matches.FirstOrDefault() : null);
         if (window is null)
             return false;
 
         MoveLaunched(window, desktop, step, record);
+        placed.Windows.Add(window.Handle);
         return true;
     }
 
-    private bool PlacePage(LayoutLaunch entry, string? browser, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, HashSet<nint> windowsBefore, HashSet<string> tabsBefore)
+    private bool PlacePage(LayoutLaunch entry, string? browser, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record,
+        HashSet<nint> windowsBefore, HashSet<string> tabsBefore, Placed placed, bool takeOld)
     {
         var snapshot = Pages(browser);
         TabInfo? tab = null;
         try
         {
-            tab = TabSelector.Resolve(entry.Match, snapshot, 0)
-                .Where(t => !t.IsTerminal && t.Window is not null)
-                .OrderBy(t => tabsBefore.Contains(t.Id))
-                .FirstOrDefault();
+            var matches = TabSelector.Resolve(entry.Match, snapshot, 0)
+                .Where(t => !t.IsTerminal && t.Window is not null && !placed.Tabs.Contains(t.Id))
+                .ToList();
+            tab = matches.FirstOrDefault(t => !tabsBefore.Contains(t.Id)) ?? (takeOld ? matches.FirstOrDefault() : null);
         }
         catch (CliException ex) when (ex.Kind == "not_found")
         {
@@ -273,6 +299,7 @@ public sealed class LayoutExecutor(
 
         if (tab is not null)
         {
+            placed.Tabs.Add(tab.Id);
             var steps = TabMovePlanner.Plan([tab], snapshot, desktop, newWindow: false).Steps;
             if (steps.Count == 0)
             {
@@ -284,6 +311,7 @@ public sealed class LayoutExecutor(
             RecordTabs(step, steps[0], desktop.Id);
             journal.Save(record);
             MoveTabs(step, steps[0], desktop);
+            placed.Add(steps[0]);
             return true;
         }
 
@@ -292,11 +320,13 @@ public sealed class LayoutExecutor(
         {
             var process = TabApps.ProcessName(browser);
             var fresh = shell.GetWindows()
-                .Where(w => !windowsBefore.Contains(w.Handle) && w.ProcessName.Equals(process, StringComparison.OrdinalIgnoreCase))
+                .Where(w => !windowsBefore.Contains(w.Handle) && !placed.Windows.Contains(w.Handle)
+                    && w.ProcessName.Equals(process, StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (fresh.Count == 1)
             {
                 MoveLaunched(fresh[0], desktop, step, record);
+                placed.Windows.Add(fresh[0].Handle);
                 return true;
             }
         }
@@ -330,5 +360,20 @@ public sealed class LayoutExecutor(
             ?? (created.TryGetValue(desktop, out var made) ? made : throw CliException.Conflict($"Desktop '{desktop.Name}' was not created, so nothing can go there."));
         return shell.GetDesktops().FirstOrDefault(d => d.Id == id)
             ?? throw CliException.NotFound($"Desktop '{desktop.Name}' no longer exists.");
+    }
+
+    /// <summary>The windows and tabs this apply has put somewhere; a later launch never takes one of them for its own.</summary>
+    private sealed class Placed
+    {
+        public HashSet<nint> Windows { get; } = [];
+
+        public HashSet<string> Tabs { get; } = [];
+
+        public void Add(TabMoveStep step)
+        {
+            Tabs.UnionWith(step.Tabs.Select(t => t.Id));
+            if (step.Kind == TabMoveKind.WholeWindow && step.Window is { } window)
+                Windows.Add(window.Handle);
+        }
     }
 }

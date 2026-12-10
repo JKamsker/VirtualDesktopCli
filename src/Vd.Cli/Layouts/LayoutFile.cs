@@ -49,7 +49,7 @@ public sealed record LayoutTabRule(string Match, bool OwnWindow, int Line, bool 
 /// <param name="Args">Its arguments, each passed as one argument.</param>
 /// <param name="Url">The page to open, for a page entry.</param>
 /// <param name="Browser">A <see cref="Tabs.TabApps"/> browser key, or null for the default browser.</param>
-/// <param name="Match">How to recognize it: a WINDOW selector for a program, a TAB selector for a page (default <c>url:URL</c>).</param>
+/// <param name="Match">How to recognize it: a WINDOW selector for a program, a TAB selector for a page (default: its host and path, see <see cref="LayoutParser.DefaultPageMatch"/>).</param>
 /// <param name="Timeout">How long apply waits for its window or tab to show up.</param>
 public sealed record LayoutLaunch(string? Run, IReadOnlyList<string> Args, string? Url, string? Browser, string Match, TimeSpan Timeout, int Line)
 {

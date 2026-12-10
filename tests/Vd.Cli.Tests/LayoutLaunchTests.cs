@@ -69,7 +69,7 @@ public sealed class LayoutLaunchTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(30), launch[0].Timeout);
         Assert.Equal(4, launch[0].Line);
         Assert.Equal("edge", launch[1].Browser);
-        Assert.Equal("url:https://example.com/board", launch[1].Match);
+        Assert.Equal("url:example.com/board", launch[1].Match);
         Assert.Equal(LayoutLaunch.DefaultTimeout, launch[1].Timeout);
         Assert.Equal("domain:example.com", launch[2].Match);
         Assert.Null(launch[2].Browser);
@@ -349,6 +349,160 @@ public sealed class LayoutLaunchTests : IDisposable
     public void The_default_browser_is_known_by_its_prog_id(string progId, string? browser)
     {
         Assert.Equal(browser, SystemAppLauncher.BrowserOfProgId(progId));
+    }
+
+    [Fact]
+    public void A_launch_never_takes_a_window_an_earlier_step_of_the_apply_placed()
+    {
+        var cli = new CliHarness();
+        var path = Write("""
+            desktops:
+              - name: Orion
+                launch:
+                  - run: code
+                    args: ['C:\src\orion-billing']
+                    window: proc:code&title:orion
+                    timeout: 5
+              - name: Billing
+                launch:
+                  - run: code
+                    args: ['C:\src\billing']
+                    window: proc:code&title:billing
+                    timeout: 5
+            """);
+
+        // The first window matches both entries; the second launch's own window comes a little later.
+        cli.Launcher.OnStart = command =>
+        {
+            if (command.Arguments[0].EndsWith("orion-billing", StringComparison.Ordinal))
+            {
+                cli.Shell.AddWindow(0x700, "orion-billing - Visual Studio Code", "Code", cli.Shell.CurrentNumber, processId: 70);
+                return;
+            }
+
+            cli.Clock.OnWait = n =>
+            {
+                if (n == 2)
+                    cli.Shell.AddWindow(0x710, "billing - Visual Studio Code", "Code", cli.Shell.CurrentNumber, processId: 71);
+                return true;
+            };
+        };
+
+        var result = cli.Run("layout", "apply", path, "--yes");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("Orion", cli.Shell.DescribeWindow(0x700)!.DesktopName);
+        Assert.Equal("Billing", cli.Shell.DescribeWindow(0x710)!.DesktopName);
+    }
+
+    [Fact]
+    public void A_window_that_was_open_before_the_start_is_only_taken_when_the_time_is_up()
+    {
+        var cli = new CliHarness();
+        cli.Shell.AddWindow(0x720, "scratch - Visual Studio Code", "Code", 1, processId: 72);
+
+        // A single-instance program: starting it again opens the folder in its old window.
+        cli.Launcher.OnStart = _ => cli.Shell.RetitleWindow(0x720, "orion-billing - Visual Studio Code");
+
+        var result = cli.Run("layout", "apply", Write(Orion), "--yes");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(20, cli.Clock.Waits.Count); // waited the whole 5s for a new window first
+        Assert.Equal("Orion", cli.Shell.DescribeWindow(0x720)!.DesktopName);
+    }
+
+    [Theory]
+    [InlineData("https://example.com/board", "url:example.com/board")]
+    [InlineData("http://www.example.com/board/", "url:example.com/board")]
+    [InlineData("https://example.com/board?tab=1#top", "url:example.com/board")]
+    [InlineData("https://outlook.office.com/", "domain:outlook.office.com")]
+    [InlineData("https://www.example.com", "domain:example.com")]
+    [InlineData("http://localhost:3000/app", "url:localhost:3000/app")]
+    public void A_page_is_recognized_by_host_and_path_not_by_its_exact_url(string url, string match)
+    {
+        Assert.Equal(match, LayoutParser.DefaultPageMatch(new Uri(url)));
+    }
+
+    [Fact]
+    public void A_page_that_redirected_to_https_and_www_is_not_opened_again()
+    {
+        var cli = new CliHarness();
+        var edge = cli.Bridge.AddBrowser("edge");
+        edge.AddWindow(1, 0x5001, 3, (11, "Board", "https://www.example.com/board/?view=week"));
+        var path = Write("desktops:\n  - name: Mail\n    launch:\n      - url: http://example.com/board\n        browser: edge\n");
+
+        var data = cli.Run("layout", "plan", path, "--json").Json().GetProperty("data");
+
+        Assert.Equal(0, data.GetProperty("changes").GetArrayLength());
+        Assert.Contains("is open already", data.GetProperty("notes")[0].GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void A_page_that_never_shows_up_points_at_redirects_and_tab()
+    {
+        var cli = new CliHarness();
+        cli.Bridge.AddBrowser("edge");
+        var path = Write("desktops:\n  - name: Mail\n    launch:\n      - url: https://example.com/board\n        browser: edge\n        timeout: 1\n");
+
+        var result = cli.Run("layout", "apply", path, "--yes", "--json");
+
+        Assert.Equal(ExitCodes.Conflict, result.ExitCode);
+        var hint = result.Json().GetProperty("error").GetProperty("hint").GetString();
+        Assert.Contains("redirects", hint);
+        Assert.Contains("set 'tab:' (line 4)", hint);
+    }
+
+    [Theory]
+    [InlineData("C:\\src\\a&calc")]
+    [InlineData("x|more")]
+    [InlineData("%PATH%")]
+    [InlineData("hi!")]
+    [InlineData("say \"hi\"")]
+    [InlineData("two\nlines")]
+    public void Arguments_cmd_would_run_as_commands_are_refused_for_batch_programs(string argument)
+    {
+        var cli = new CliHarness();
+        var path = Write(Orion.Replace("args: [\"C:\\\\src\\\\orion-billing\"]", $"args: [{JsonSerializer.Serialize(argument)}]"));
+
+        var plan = cli.Run("layout", "plan", path, "--json");
+        var apply = cli.Run("layout", "apply", path, "--yes", "--json");
+
+        Assert.Equal(ExitCodes.Usage, plan.ExitCode);
+        var error = plan.Json().GetProperty("error").GetProperty("message").GetString();
+        Assert.Contains("line 7", error);
+        Assert.Contains("batch file", error);
+        Assert.Equal(ExitCodes.Usage, apply.ExitCode);
+        Assert.Empty(cli.Launcher.Started);
+
+        // The same arguments are fine for a real program, which gets them as they are.
+        var exe = Write(Orion.Replace("run: code", "run: notepad").Replace("args: [\"C:\\\\src\\\\orion-billing\"]", $"args: [{JsonSerializer.Serialize(argument)}]"), "exe.vd.yaml");
+        Assert.Equal(0, cli.Run("layout", "plan", exe).ExitCode);
+    }
+
+    [Fact]
+    public void The_launcher_itself_never_hands_cmd_an_unsafe_argument()
+    {
+        var command = new LaunchCommand(Path.Combine(_folder, "never-created.cmd"), ["a&md pwned"]);
+
+        var error = Assert.Throws<CliException>(() => new SystemAppLauncher().Start(command));
+
+        Assert.Contains("batch file", error.Message);
+        Assert.False(Directory.Exists(Path.Combine(_folder, "pwned")));
+        Assert.Null(LaunchCommand.UnsafeBatchArgument(@"C:\Windows\notepad.exe", ["a&b"]));
+        Assert.Null(LaunchCommand.UnsafeBatchArgument(@"C:\tools\code.CMD", [@"C:\src\orion billing", "--new-window"]));
+    }
+
+    [Fact]
+    public void Quiet_yes_still_prints_the_commands_it_starts()
+    {
+        var cli = new CliHarness();
+        WindowAppears(cli);
+
+        var result = cli.Run("layout", "apply", Write(Orion), "--yes", "--quiet");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains($"starts {Command}", result.Stderr);
+        Assert.Equal(string.Empty, result.Stdout);
     }
 
     [Fact]

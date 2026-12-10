@@ -64,7 +64,9 @@ public static class CommandTree
                 if (Option(target, word) is { } option)
                 {
                     used.UnionWith(Names(option));
-                    if (!option.IsFlag && option.ValueName is not null)
+
+                    // '--output=json' carries its value; only '--output json' takes the next word.
+                    if (!option.IsFlag && option.ValueName is not null && !word.Contains('='))
                         awaiting = option;
                 }
 

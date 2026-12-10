@@ -30,6 +30,9 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
 
     public ShellCapabilities Capabilities => Services.Capabilities;
 
+    /// <summary>The COM proxies of a restarted Explorer answer RPC_E_DISCONNECTED forever; the next call connects anew.</summary>
+    public void Reconnect() => _services = null;
+
     public IReadOnlyList<DesktopInfo> GetDesktops() => Call(() =>
     {
         var currentId = Services.Desktops.GetCurrentDesktopId();

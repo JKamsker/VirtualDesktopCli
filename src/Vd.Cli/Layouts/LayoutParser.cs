@@ -20,6 +20,21 @@ public static partial class LayoutParser
 
     public static bool IsJson(string path) => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// How a <c>url:</c> launch entry recognizes its tab without <c>tab:</c>: the host and path, not the exact URL. Sites
+    /// redirect (http to https, to www., a trailing slash, an added query), and a tab that no longer carries the URL
+    /// as written would never be found, so every apply would open the page again. Without a path, the whole site:
+    /// <c>domain:HOST</c>; otherwise <c>url:HOST/PATH</c> (www. and a trailing slash left out, a port kept).
+    /// </summary>
+    public static string DefaultPageMatch(Uri uri)
+    {
+        var host = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (path.Length == 0)
+            return $"domain:{host}";
+        return $"url:{host}{(uri.IsDefaultPort ? string.Empty : $":{uri.Port}")}{path}";
+    }
+
     public static LayoutFile Load(string path)
     {
         if (!File.Exists(path))
@@ -185,7 +200,7 @@ public static partial class LayoutParser
                     : throw Fail(browserNode, $"'browser: {text}' is not a browser vd knows; use {BrowserSyntax}.");
             }
 
-            var tab = $"url:{url}";
+            var tab = DefaultPageMatch(uri);
             if (map.TryGetValue("tab", out var tabNode))
             {
                 tab = Scalar(tabNode, "tab");

@@ -408,18 +408,284 @@ public sealed class LayoutWatchTests : IDisposable
         Assert.Null(cli.Autostart.Content);
     }
 
+    /// <summary>Holds the watch lock on a thread of its own, as a running 'vd layout watch' does, until disposed.</summary>
+    private sealed class RunningWatch : IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new();
+        private readonly Thread _thread;
+
+        public RunningWatch(LayoutWatchLock watchLock)
+        {
+            using var held = new ManualResetEventSlim();
+            _thread = new Thread(() =>
+            {
+                using (watchLock.Acquire())
+                {
+                    held.Set();
+                    _release.Wait();
+                }
+            });
+            _thread.Start();
+            held.Wait();
+        }
+
+        public void Dispose()
+        {
+            _release.Set();
+            _thread.Join();
+            _release.Dispose();
+        }
+    }
+
     [Fact]
-    public void Background_starts_a_hidden_watch_and_returns()
+    public void Background_starts_a_hidden_watch_and_returns_once_it_runs()
     {
         var cli = new CliHarness();
         var layout = Write();
+        RunningWatch? child = null;
+        cli.Autostart.OnStartHidden = _ =>
+        {
+            child = new RunningWatch(cli.WatchLock);
+            return new FakeBackgroundProcess();
+        };
 
-        var result = cli.Run("layout", "watch", layout, "--background", "--existing");
+        try
+        {
+            var result = cli.Run("layout", "watch", layout, "--background", "--existing", "--json");
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(["layout", "watch", layout, "--existing"], Assert.Single(cli.Autostart.Hidden));
+            var data = result.Json().GetProperty("data");
+            Assert.True(data.GetProperty("confirmed").GetBoolean());
+            Assert.StartsWith(Path.Combine(cli.LogDirectory, "watch-"), data.GetProperty("log").GetString());
+            Assert.Empty(cli.Clock.Waits);
+            Assert.Empty(cli.Shell.Calls);
+        }
+        finally
+        {
+            child?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Background_refuses_while_a_watch_runs_and_reports_a_watch_that_ended_at_once()
+    {
+        var running = new CliHarness();
+        using (new RunningWatch(running.WatchLock))
+        {
+            var refused = running.Run("layout", "watch", Write(), "--background");
+
+            Assert.Equal(ExitCodes.Conflict, refused.ExitCode);
+            Assert.Contains("running in this Windows session already", refused.Stderr);
+            Assert.Contains("vd layout watch --status", refused.Stderr);
+            Assert.Empty(running.Autostart.Hidden);
+        }
+
+        var crashed = new CliHarness();
+        crashed.Autostart.OnStartHidden = _ => new FakeBackgroundProcess { HasExited = true, ExitCode = 6 };
+        var failed = crashed.Run("layout", "watch", Write(), "--background");
+        Assert.Equal(ExitCodes.Conflict, failed.ExitCode);
+        Assert.Contains("ended right after it started (exit code 6)", failed.Stderr);
+        Assert.Contains(Path.Combine(crashed.LogDirectory, "watch-"), failed.Stderr);
+
+        // Neither runs nor ended within 5s: still starting, which is said, not claimed as running.
+        var slow = new CliHarness();
+        var started = slow.Run("layout", "watch", Write(), "--background", "--json");
+        Assert.Equal(0, started.ExitCode);
+        Assert.False(started.Json().GetProperty("data").GetProperty("confirmed").GetBoolean());
+        Assert.Contains("has not confirmed", started.Json().GetProperty("meta").GetProperty("warnings")[0].GetString());
+        Assert.Equal(20, slow.Clock.Waits.Count);
+    }
+
+    [Fact]
+    public void Background_with_dry_run_is_a_usage_error_and_starts_nothing()
+    {
+        var cli = new CliHarness();
+
+        var result = cli.Run("layout", "watch", Write(), "--background", "--dry-run");
+
+        Assert.Equal(ExitCodes.Usage, result.ExitCode);
+        Assert.Contains("does not go with --dry-run", result.Stderr);
+        Assert.Empty(cli.Autostart.Hidden);
+    }
+
+    [Fact]
+    public void A_failing_shell_does_not_end_the_watch_it_reconnects_backs_off_and_watches_on()
+    {
+        var cli = new CliHarness();
+        Script(cli, 6, n =>
+        {
+            if (n == 1)
+                cli.Shell.Broken = true; // Explorer restarts
+            if (n == 3)
+            {
+                cli.Shell.Broken = false;
+                cli.Shell.AddWindow(0x800, "Chat | Microsoft Teams", "ms-teams", 1, processId: 80);
+            }
+        });
+
+        var result = cli.Run("layout", "watch", Write());
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(["layout", "watch", layout, "--existing"], Assert.Single(cli.Autostart.Hidden));
-        Assert.Empty(cli.Clock.Waits);
-        Assert.Empty(cli.Shell.Calls);
+        Assert.Equal([2, 2, 4, 2, 2, 2], cli.Clock.Waits.Select(w => w.TotalSeconds));
+        Assert.Equal(2, cli.Shell.Reconnects);
+        Assert.Contains("could not look at the windows (1 of 10 in a row before giving up)", result.Stderr);
+        Assert.Contains("Trying again in 4s", result.Stderr);
+        Assert.Contains("answers again after 2 failed looks", result.Stderr);
+        Assert.Equal(["move-window 0x800 3"], cli.Shell.Calls);
+        Assert.Contains("moved 1 window", result.Stdout);
+    }
+
+    [Fact]
+    public void A_shell_that_stays_broken_ends_the_watch_after_ten_failed_looks_with_an_error()
+    {
+        var cli = new CliHarness();
+        cli.Shell.Broken = true;
+        Script(cli, 1000);
+
+        var result = cli.Run("layout", "watch", Write(), "--json");
+
+        Assert.Equal(ExitCodes.Error, result.ExitCode);
+        Assert.Equal([2, 4, 8, 16, 30, 30, 30, 30, 30], cli.Clock.Waits.Select(w => w.TotalSeconds));
+        Assert.Equal(LayoutWatcher.MaxFailures, cli.Shell.Reconnects);
+        // The events, one per line, then the usual error envelope.
+        var envelope = result.Stdout.IndexOf("\n{\n", StringComparison.Ordinal) is var at and >= 0 ? at : result.Stdout.IndexOf("\n{\r\n", StringComparison.Ordinal);
+        var lines = result.Stdout[..envelope].Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        Assert.Equal(10, lines.Count(l => l.GetProperty("event").GetString() == "failed"));
+        Assert.Equal("stopped", lines[^1].GetProperty("event").GetString());
+        var error = JsonDocument.Parse(result.Stdout[envelope..]).RootElement.GetProperty("error");
+        Assert.Equal("shell_error", error.GetProperty("kind").GetString());
+        Assert.Contains("10 looks at the windows failed in a row", error.GetProperty("message").GetString());
+
+        var log = File.ReadAllText(Assert.Single(Directory.GetFiles(cli.LogDirectory, "watch-*.log")));
+        Assert.Contains("Giving up after 10 failed looks in a row", log);
+        Assert.Contains("10 looks at the windows failed in a row", log);
+    }
+
+    [Fact]
+    public void A_watch_logs_its_events_to_a_file_and_status_names_it()
+    {
+        var cli = new CliHarness();
+        Script(cli, 2, n =>
+        {
+            if (n == 1)
+                cli.Shell.AddWindow(0x800, "Chat | Microsoft Teams", "ms-teams", 1, processId: 80);
+        });
+        Assert.Equal(0, cli.Run("layout", "watch", Write(), "--quiet").ExitCode);
+
+        var path = Assert.Single(Directory.GetFiles(cli.LogDirectory, "watch-*.log"));
+        var log = File.ReadAllText(path);
+        Assert.Contains("start", log);
+        Assert.Contains("moved 0x800 ms-teams 'Chat | Microsoft Teams' → Mail", log);
+        Assert.Contains("Stopped watching comms.vd.yaml: moved 1 window.", log);
+
+        var status = cli.Run("layout", "watch", "--status", "--json").Json().GetProperty("data");
+        Assert.Equal(path, status.GetProperty("log").GetString());
+        Assert.False(status.GetProperty("running").GetBoolean());
+        Assert.Contains("Log", cli.Run("layout", "watch", "--status").Stdout);
+
+        // A dry run writes no log.
+        var dry = new CliHarness();
+        Script(dry, 1);
+        Assert.Equal(0, dry.Run("layout", "watch", Write(), "--dry-run").ExitCode);
+        Assert.False(Directory.Exists(dry.LogDirectory) && Directory.GetFiles(dry.LogDirectory, "watch-*.log").Length > 0);
+    }
+
+    [Fact]
+    public void Pruning_keeps_the_journals_written_last_and_never_a_watch_that_may_still_run()
+    {
+        var folder = Path.Combine(_folder, "journal");
+        Directory.CreateDirectory(folder);
+        var now = DateTimeOffset.Now;
+        void Put(string id, DateTimeOffset time, DateTime written, string? source = null)
+        {
+            var path = Path.Combine(folder, id + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new LayoutJournalRecord { Id = id, Time = time, File = "x.vd.yaml", Source = source }));
+            File.SetLastWriteTimeUtc(path, written);
+        }
+
+        Put("live-watch", now.AddMinutes(-1), DateTime.UtcNow.AddDays(-10), LayoutJournalRecord.WatchSource);
+        Put("ended-watch", now.AddDays(-2), DateTime.UtcNow.AddDays(-10), LayoutJournalRecord.WatchSource); // before this boot
+        Put("old-but-rewritten", new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero), DateTime.UtcNow.AddMinutes(-1));
+        for (var i = 1; i <= 19; i++)
+            Put($"apply-{i:D2}", now, DateTime.UtcNow.AddDays(-5).AddMinutes(-i));
+
+        var journal = new FileLayoutJournal(folder, boot: now.AddHours(-1));
+        var record = new LayoutJournalRecord { Id = journal.NewId(now), Time = now, File = "x.vd.yaml" };
+        journal.Save(record);
+
+        var kept = Directory.GetFiles(folder, "*.json").Select(Path.GetFileNameWithoutExtension).ToHashSet();
+        Assert.Contains("live-watch", kept);
+        Assert.Contains("old-but-rewritten", kept);
+        Assert.Contains(record.Id, kept);
+        Assert.DoesNotContain("ended-watch", kept);
+        Assert.DoesNotContain("apply-19", kept);
+        Assert.Equal(FileLayoutJournal.Capacity + 1, kept.Count);
+    }
+
+    [Fact]
+    public void The_watch_log_keeps_a_week_of_files()
+    {
+        var folder = Path.Combine(_folder, "logs");
+        Directory.CreateDirectory(folder);
+        for (var day = 1; day <= 9; day++)
+        {
+            var old = Path.Combine(folder, $"watch-200101{day:D2}.log");
+            File.WriteAllText(old, "old\n");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(day - 20));
+        }
+
+        new WatchLog(folder, new FakeClock()).Write("note", "hello");
+
+        var kept = Directory.GetFiles(folder, "watch-*.log");
+        Assert.Equal(WatchLog.Keep, kept.Length);
+        Assert.DoesNotContain(Path.Combine(folder, "watch-20010101.log"), kept);
+    }
+
+    [Fact]
+    public void A_pinned_window_a_rule_wants_is_left_alone_with_a_note()
+    {
+        var cli = new CliHarness();
+        Script(cli, 3, n =>
+        {
+            if (n == 1)
+            {
+                cli.Shell.AddWindow(0x800, "Chat | Microsoft Teams", "ms-teams", 1, processId: 80);
+                cli.Shell.SetWindowPinned(0x800, true);
+            }
+        });
+
+        var result = cli.Run("layout", "watch", Write());
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.DoesNotContain(cli.Shell.Calls, c => c.StartsWith("move-window", StringComparison.Ordinal));
+        Assert.Single(result.Stderr.Split('\n'), l => l.Contains("0x800 ms-teams 'Chat | Microsoft Teams' is pinned to all desktops"));
+        Assert.Contains("rule 'proc:ms-teams' (line 5)", result.Stderr);
+    }
+
+    [Fact]
+    public void A_broken_edit_is_reported_every_time_the_file_is_saved()
+    {
+        var cli = new CliHarness();
+        var layout = Write();
+        void Break(int minutes)
+        {
+            File.WriteAllText(layout, "desktops:\n  - name: Mail\n    windowz: []\n");
+            File.SetLastWriteTimeUtc(layout, DateTime.UtcNow.AddMinutes(minutes));
+        }
+
+        Script(cli, 4, n =>
+        {
+            if (n == 1)
+                Break(1);
+            if (n == 3)
+                Break(2); // saved again, with the same mistake
+        });
+
+        var result = cli.Run("layout", "watch", layout);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(2, result.Stderr.Split('\n').Count(l => l.Contains("vd keeps the rules it had")));
     }
 
     [Fact]

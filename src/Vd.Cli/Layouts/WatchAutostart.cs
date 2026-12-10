@@ -27,7 +27,16 @@ public interface IWatchAutostart
     IReadOnlyList<string> Self { get; }
 
     /// <summary>Starts this vd with <paramref name="arguments"/> in the background, without a console window.</summary>
-    void StartHidden(IReadOnlyList<string> arguments);
+    IBackgroundProcess StartHidden(IReadOnlyList<string> arguments);
+}
+
+/// <summary>A vd started by <see cref="IWatchAutostart.StartHidden"/>: whether it ended already, and how.</summary>
+public interface IBackgroundProcess : IDisposable
+{
+    bool HasExited { get; }
+
+    /// <summary>Only meaningful once <see cref="HasExited"/>.</summary>
+    int ExitCode { get; }
 }
 
 /// <summary>The text of the Startup entry, and the command line it holds.</summary>
@@ -136,7 +145,7 @@ internal sealed partial class SystemWatchAutostart : IWatchAutostart
         }
     }
 
-    public void StartHidden(IReadOnlyList<string> arguments)
+    public IBackgroundProcess StartHidden(IReadOnlyList<string> arguments)
     {
         var self = Self;
         var start = new ProcessStartInfo(self[0])
@@ -150,12 +159,21 @@ internal sealed partial class SystemWatchAutostart : IWatchAutostart
 
         try
         {
-            using var process = Process.Start(start);
+            return new Started(Process.Start(start) ?? throw new InvalidOperationException("No process was started."));
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             throw CliException.Conflict($"Could not start vd in the background: {ex.Message}");
         }
+    }
+
+    private sealed class Started(Process process) : IBackgroundProcess
+    {
+        public bool HasExited => process.HasExited;
+
+        public int ExitCode => process.ExitCode;
+
+        public void Dispose() => process.Dispose();
     }
 
     /// <summary>cmd.exe reads batch files in the console's (OEM) code page, not UTF-8.</summary>

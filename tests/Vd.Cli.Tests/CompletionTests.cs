@@ -115,6 +115,14 @@ public sealed class CompletionTests : IDisposable
     }
 
     [Fact]
+    public void An_option_written_with_its_value_does_not_take_the_next_word()
+    {
+        Assert.Contains("switch", Complete("vd desktop --output=json "));
+        Assert.Equal(["Work", "Mail", "1", "2", "3", "current", "next", "prev", "first", "last"], Complete("vd desktop switch --output=json "));
+        Assert.DoesNotContain("--interval", Complete("vd layout watch work.vd.yaml --interval=5 --"));
+    }
+
+    [Fact]
     public void Desktop_arguments_complete_to_names_numbers_and_keywords_from_the_shell()
     {
         Assert.Equal(["Work", "Mail", "1", "2", "3", "current", "next", "prev", "first", "last"], Complete("vd desktop switch "));

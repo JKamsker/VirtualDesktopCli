@@ -290,6 +290,14 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
                 if (command is null)
                     continue;
 
+                if (LaunchCommand.UnsafeBatchArgument(command.Executable, command.Arguments) is { } unsafeArgument)
+                {
+                    throw CliException.Usage(
+                        $"{file.Path}, line {entry.Line}: '{entry.Run}' is a batch file ({command.Executable}), which Windows runs through cmd.exe, "
+                        + $"and cmd.exe would read part of the argument '{unsafeArgument}' as a command. vd does not start it.",
+                        "Leave & | < > ^ % ! \" and line breaks out of 'args:' for a .cmd or .bat program, or point 'run:' at the program it starts (an .exe).");
+                }
+
                 if (!launch)
                 {
                     context.Notes.Add(new LayoutNote("launch", $"Not started (--no-launch): {command.Display}", entry.Line));

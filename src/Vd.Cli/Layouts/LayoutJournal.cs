@@ -152,11 +152,14 @@ public sealed class LayoutJournalStep
 public sealed record LayoutJournalTab(int TabId, int WindowId, int Index, Guid? DesktopId, string Title, string? Url);
 
 /// <summary>JSON files in %LOCALAPPDATA%\vd\layouts\journal, one per apply. Keeps the newest <see cref="Capacity"/>.</summary>
-public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
+/// <param name="boot">When Windows started (tests pass one); a watch journal from before it belongs to a watch that ended.</param>
+public sealed class FileLayoutJournal(string? directory = null, DateTimeOffset? boot = null) : ILayoutJournal
 {
     public const int Capacity = 20;
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private readonly DateTimeOffset _boot = boot ?? new SystemBoot().Time;
 
     public string Directory { get; } = directory ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "vd", "layouts", "journal");
@@ -246,19 +249,21 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
     }
 
     /// <summary>
-    /// Keeps the newest <see cref="Capacity"/> journals by the time they recorded, not by file name: ids are local
-    /// time, which jumps back an hour when daylight saving time ends or the time zone changes. A file that is not
-    /// a journal yet (an id just reserved) counts by when it was written.
+    /// Keeps the <see cref="Capacity"/> journals written last (in UTC, so neither daylight saving time nor a time
+    /// zone change reorders them; ids are local time). A journal that was just rolled back counts as recent. The
+    /// journal of a watch session that may still run (one from this boot that was not rolled back) is never
+    /// deleted: the watch keeps adding moves to it, and without it they could not be rolled back.
     /// </summary>
     private void Prune()
     {
         var files = System.IO.Directory.EnumerateFiles(Directory, "*.json")
-            .Select(f => (File: f, Time: RecordedTime(f)))
-            .OrderByDescending(f => f.Time)
+            .Select(f => (File: f, Written: LastWritten(f)))
+            .OrderByDescending(f => f.Written)
             .ThenByDescending(f => SortKey(Path.GetFileNameWithoutExtension(f.File)))
             .Skip(Capacity)
-            .Select(f => f.File);
-        foreach (var file in files)
+            .Select(f => f.File)
+            .Where(f => !IsLiveWatch(f));
+        foreach (var file in files.ToList())
         {
             try
             {
@@ -270,25 +275,29 @@ public sealed class FileLayoutJournal(string? directory = null) : ILayoutJournal
         }
     }
 
-    private static DateTimeOffset RecordedTime(string file)
+    private static DateTime LastWritten(string file)
     {
-        try
-        {
-            if (new FileInfo(file).Length > 0
-                && JsonSerializer.Deserialize<LayoutJournalRecord>(File.ReadAllText(file), Options) is { Id.Length: > 0 } record)
-                return record.Time;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-        }
-
         try
         {
             return File.GetLastWriteTimeUtc(file);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return DateTimeOffset.MinValue;
+            return DateTime.MinValue;
+        }
+    }
+
+    private bool IsLiveWatch(string file)
+    {
+        try
+        {
+            return new FileInfo(file).Length > 0
+                && JsonSerializer.Deserialize<LayoutJournalRecord>(File.ReadAllText(file), Options) is { Source: LayoutJournalRecord.WatchSource, Open: true } record
+                && record.Time >= _boot;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
         }
     }
 

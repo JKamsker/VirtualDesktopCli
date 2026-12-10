@@ -38,7 +38,7 @@ public sealed class LayoutWatchSettings : MutatingSettings
     public bool Uninstall { get; set; }
 
     [CommandOption("--status")]
-    [Description("Show whether the sign-in autostart is installed and whether a watch is running")]
+    [Description("Show whether the sign-in autostart is installed, whether a watch is running, and its log")]
     public bool Status { get; set; }
 
     /// <summary>Used by the autostart entry: start the watch as a hidden background process and return.</summary>
@@ -54,6 +54,8 @@ public sealed class LayoutWatchSettings : MutatingSettings
             return ValidationResult.Error("Pass only one of --install, --uninstall and --status.");
         if ((Uninstall || Status) && File is not null)
             return ValidationResult.Error($"--{(Uninstall ? "uninstall" : "status")} takes no FILE: there is one autostart watch.");
+        if (Background && DryRun)
+            return ValidationResult.Error("--background starts a real watch that moves windows, so it does not go with --dry-run. To see what it would do, run 'vd layout watch FILE --dry-run' in a terminal.");
         if (!Uninstall && !Status && string.IsNullOrWhiteSpace(File))
             return ValidationResult.Error("FILE is missing: which layout should vd watch? E.g. 'vd layout watch work.vd.yaml'.");
         if (double.IsNaN(Interval) || Interval < MinInterval || Interval > MaxInterval)
@@ -70,20 +72,30 @@ public sealed class LayoutWatchCommand(
     LayoutWatcher watcher,
     LayoutWatchLock watchLock,
     IWatchAutostart autostart,
+    IClock clock,
     CliRuntime runtime)
     : Command<LayoutWatchSettings>
 {
+    /// <summary>How long <c>--background</c> waits for the started watch to take the watch lock (or to fail).</summary>
+    public static readonly TimeSpan BackgroundStart = TimeSpan.FromSeconds(5);
+
+    public static readonly TimeSpan BackgroundPoll = TimeSpan.FromMilliseconds(250);
+
     private static readonly JsonSerializerOptions JsonLines = new(JsonEnvelope.SerializerOptions) { WriteIndented = false };
 
+    private readonly WatchLog _log = new(runtime.Log.Directory, clock);
+
     /// <param name="Command">The command line the Startup entry runs.</param>
-    /// <param name="Running">Whether a 'vd layout watch' runs in this Windows session right now.</param>
-    public sealed record StatusResult(string Action, bool Installed, string StartupFile, string? Command, bool Running);
+    /// <param name="Running">Whether a 'vd layout watch' runs in this Windows session right now (it holds the watch lock).</param>
+    /// <param name="Log">The watch log written last (a running watch writes today's), or null when there is none.</param>
+    public sealed record StatusResult(string Action, bool Installed, string StartupFile, string? Command, bool Running, string? Log);
 
     public sealed record InstallResult(string Action, bool DryRun, string File, string StartupFile, string Command);
 
     public sealed record UninstallResult(string Action, bool DryRun, bool Removed, string StartupFile);
 
-    public sealed record BackgroundResult(string Action, string File, string Command);
+    /// <param name="Confirmed">The started watch holds the watch lock; false when it was still starting after <see cref="BackgroundStart"/>.</param>
+    public sealed record BackgroundResult(string Action, string File, string Command, string Log, bool Confirmed);
 
     public override int Execute(CommandContext context, LayoutWatchSettings settings, CancellationToken cancellationToken)
     {
@@ -102,20 +114,67 @@ public sealed class LayoutWatchCommand(
             return Install(file, arguments, settings.DryRun);
 
         if (settings.Background)
-        {
-            autostart.StartHidden(arguments);
-            var command = CommandLine.Join([.. autostart.Self, .. arguments]);
-            runtime.Done(new BackgroundResult("layout.watch.background", file, command),
-                $"Watching {Markup.Escape(Path.GetFileName(file))} in the background (no window). Stop it with Task Manager (vd.exe), or sign out.");
-            return ExitCodes.Success;
-        }
+            return Background(file, arguments, cancellationToken);
 
         return Watch(settings, file, cancellationToken);
     }
 
+    /// <summary>
+    /// Starts the hidden watch and reports only what it saw: the watch took the lock (it runs), the process ended
+    /// (it failed; its log says why), or neither within <see cref="BackgroundStart"/> (still starting, a warning).
+    /// </summary>
+    private int Background(string file, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        var log = _log.CurrentPath;
+        if (watchLock.IsHeld())
+        {
+            throw CliException.Conflict(
+                $"A 'vd layout watch' is running in this Windows session already, so no second one was started for {Path.GetFileName(file)}.",
+                $"See it with 'vd layout watch --status' (its log: {log}). To watch another file, end it first (vd.exe in Task Manager).");
+        }
+
+        var command = CommandLine.Join([.. autostart.Self, .. arguments]);
+        runtime.Trace($"watch: starting {command}");
+        using var child = autostart.StartHidden(arguments);
+
+        var deadline = clock.Now + BackgroundStart;
+        while (!watchLock.IsHeld())
+        {
+            if (child.HasExited)
+            {
+                throw CliException.Conflict(
+                    $"The background watch of {Path.GetFileName(file)} ended right after it started (exit code {child.ExitCode}), so nothing is watching.",
+                    $"Its log says why: {log}. Or run 'vd layout watch {CommandLine.Quote(file)}' in a terminal to see it fail.");
+            }
+
+            if (clock.Now >= deadline || !clock.Wait(BackgroundPoll, cancellationToken))
+            {
+                runtime.Warn($"The background watch has not confirmed within {BackgroundStart.TotalSeconds:0}s that it runs. Check 'vd layout watch --status' in a moment, and its log {log}.");
+                runtime.Done(new BackgroundResult("layout.watch.background", file, command, log, false),
+                    $"Started a background watch of {Markup.Escape(Path.GetFileName(file))} (no window); it is still starting. Log: {Markup.Escape(log)}");
+                return ExitCodes.Success;
+            }
+        }
+
+        runtime.Done(new BackgroundResult("layout.watch.background", file, command, log, true),
+            $"Watching {Markup.Escape(Path.GetFileName(file))} in the background (no window). Log: {Markup.Escape(log)}. Stop it with Task Manager (vd.exe), or sign out.");
+        return ExitCodes.Success;
+    }
+
     private int Watch(LayoutWatchSettings settings, string file, CancellationToken cancellationToken)
     {
-        using var held = settings.DryRun ? null : watchLock.Acquire();
+        // A real watch logs every event to a file too; the hidden one of the autostart has nowhere else to say anything.
+        var log = settings.DryRun ? null : _log;
+        IDisposable? held;
+        try
+        {
+            held = settings.DryRun ? null : watchLock.Acquire();
+        }
+        catch (CliException ex)
+        {
+            log?.Write("error", $"Did not start watching {file}: {ex.Message}");
+            throw;
+        }
 
         // Ctrl+C ends the watch cleanly: the loop finishes its look, writes the journal and the summary.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -129,14 +188,28 @@ public sealed class LayoutWatchCommand(
         Console.CancelKeyPress += onCancel;
         try
         {
+            log?.Write("start", $"vd {CliVersion.Current} watching {file} (process {Environment.ProcessId})");
             var options = new WatchOptions(file, TimeSpan.FromSeconds(settings.Interval), settings.Existing, settings.CreateDesktops, settings.DryRun);
-            // A move that failed is logged as it happens; stopping the watch is a success either way.
-            watcher.Run(options, Write, stop.Token);
+
+            // A move that failed is logged as it happens; stopping the watch is a success. Giving up is not.
+            var summary = watcher.Run(options, e =>
+            {
+                log?.Write(e);
+                Write(e);
+            }, stop.Token);
+            if (summary.Error is { } error)
+                throw error;
             return ExitCodes.Success;
+        }
+        catch (Exception ex) when (log is not null)
+        {
+            log.Write("error", ex is CliException ? ex.Message : ex.ToString());
+            throw;
         }
         finally
         {
             Console.CancelKeyPress -= onCancel;
+            held?.Dispose();
         }
     }
 
@@ -216,7 +289,8 @@ public sealed class LayoutWatchCommand(
             content is not null,
             autostart.EntryPath,
             content is null ? null : WatchAutostartEntry.CommandOf(content) ?? "(not written by vd)",
-            watchLock.IsHeld());
+            watchLock.IsHeld(),
+            _log.Latest());
 
         runtime.Emit(result, console =>
         {
@@ -226,6 +300,7 @@ public sealed class LayoutWatchCommand(
             if (result.Command is not null)
                 grid.AddRow("[grey]Runs[/]", Markup.Escape(result.Command));
             grid.AddRow("[grey]Watch running[/]", result.Running ? "[green]yes[/]" : "no");
+            grid.AddRow("[grey]Log[/]", result.Log is null ? "none yet" : Markup.Escape(result.Log));
             console.Write(grid);
         });
         return ExitCodes.Success;

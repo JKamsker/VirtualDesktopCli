@@ -91,7 +91,14 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public void SetWallpaper(Guid desktopId, string path) => Calls.Add($"wallpaper {Number(desktopId)}");
 
-    public IReadOnlyList<WindowInfo> GetWindows() => _windows.Select(ToInfo).ToList();
+    public IReadOnlyList<WindowInfo> GetWindows() => Broken
+        ? throw CliException.Shell("Virtual desktop shell call failed. (HRESULT 0x80010108)", null, new InvalidOperationException("RPC_E_DISCONNECTED"))
+        : _windows.Select(ToInfo).ToList();
+
+    /// <summary>How often a caller dropped the connection to connect again.</summary>
+    public int Reconnects { get; private set; }
+
+    public void Reconnect() => Reconnects++;
 
     public WindowInfo? DescribeWindow(nint handle) =>
         _windows.FirstOrDefault(w => w.Handle == handle) is { } w ? ToInfo(w) : null;

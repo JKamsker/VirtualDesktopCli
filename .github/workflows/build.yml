@@ -193,14 +193,14 @@ jobs:
         run: |
           if ($env:AMO_JWT_ISSUER) { "configured=true" >> $env:GITHUB_OUTPUT }
 
+      # web-ext reads the keys from WEB_EXT_API_KEY and WEB_EXT_API_SECRET, so they never appear on a command line.
       - name: Sign Firefox add-on
         if: steps.amo.outputs.configured == 'true'
         env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          npx --yes web-ext@8.10.0 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed `
-            --api-key $env:AMO_JWT_ISSUER --api-secret $env:AMO_JWT_SECRET
+          npx --yes web-ext@8.10.0 sign --channel unlisted --source-dir extension-dist/firefox --artifacts-dir signed
           # Inside the extension folder it ships with vd (nupkg and zips); next to them it is a release asset.
           $xpi = Get-ChildItem signed/*.xpi | Select-Object -First 1
           Copy-Item $xpi extension/vd-tabs-firefox.xpi
@@ -276,6 +276,8 @@ jobs:
               if ($signature.Status -ne 'Valid') { throw "publish/$rid/vd.exe: signature is $($signature.Status)." }
               Write-Host "publish/$rid/vd.exe signed by $($signature.SignerCertificate.Subject)"
             }
+            # The licenses go with the binary, and so with the Scoop and winget installs of the zip.
+            Copy-Item LICENSE, THIRD-PARTY-NOTICES.md "publish/$rid/"
             Compress-Archive -Path "publish/$rid/*" -DestinationPath "artifacts/vd-$env:VERSION_LABEL-$rid.zip" -Force
           }
 
@@ -428,23 +430,27 @@ jobs:
 
           - **.NET tool:** `dotnet tool install -g VirtualDesktopCli` (or `dotnet tool update -g VirtualDesktopCli`)
           - **Scoop:** `scoop install @SCOOP_URL@`
-          - **Standalone:** unzip `vd-<version>-win-x64.zip` (or `-win-arm64`) anywhere; no .NET needed.
+          - **Standalone:** unzip `vd-@VERSION@-win-x64.zip` (or `vd-@VERSION@-win-arm64.zip`) anywhere; no .NET needed.
 
           Then run `vd setup` to connect your browsers for the `vd tab` commands.
 
           ## Browser extension
 
           - `vd-tabs-chromium.zip` — Edge, Chrome, Brave: unzip, then *Load unpacked* (Developer mode), or let `vd setup` guide you.
-          - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install (stable releases only, when signing is configured).
+          - `vd-tabs-firefox.xpi` — Firefox, signed by Mozilla: open it in Firefox to install.
           - `vd-tabs-firefox.zip` — unsigned Firefox build, for store submission or `about:debugging`. Without the signed `.xpi`, `vd setup firefox` loads it as a temporary add-on, which Firefox removes when it restarts.
 
           ## Package manifests
 
           - `vd.json` — Scoop manifest for this release.
-          - `winget-manifests-<version>.zip` — winget manifests (`JKamsker.VirtualDesktopCli`) for this release.
+          - `winget-manifests-@VERSION@.zip` — winget manifests (`JKamsker.VirtualDesktopCli`) for this release.
           - `SHA256SUMS.txt` — SHA-256 of every asset.
           EOF
-          sed -i "s|@SCOOP_URL@|$scoop_url|" notes.md
+          sed -i -e "s|@SCOOP_URL@|$scoop_url|" -e "s|@VERSION@|$version|g" notes.md
+          # Only stable tags with AMO keys have a signed add-on; without one, its line would name a missing asset.
+          if [[ ! -f artifacts/vd-tabs-firefox.xpi ]]; then
+            sed -i '/`vd-tabs-firefox.xpi`/d' notes.md
+          fi
           # A re-run (after the release was created, say an asset upload failed) finds the release already there:
           # upload the assets again, replacing any of the same name, instead of failing on create.
           if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then

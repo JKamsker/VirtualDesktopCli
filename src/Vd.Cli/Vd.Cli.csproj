@@ -17,12 +17,12 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>vd</ToolCommandName>
     <PackageId>VirtualDesktopCli</PackageId>
-    <Description>vd: manage Windows 11 virtual desktops from the command line. List, create, name, switch, reorder and remove desktops; move or pin windows across them; move browser and Windows Terminal tabs; arrange everything from a layout file and roll it back. Requires Windows 11 24H2+.</Description>
+    <Description>vd: manage Windows virtual desktops from the command line. List, create, name, switch, reorder and remove desktops; move or pin windows across them; move browser and Windows Terminal tabs; arrange everything from a layout file and roll it back. Runs on Windows 10 1607 / Windows Server 2016 and newer; reordering desktops and per-desktop wallpapers need Windows 11.</Description>
     <Authors>Jonas Kamsker</Authors>
     <Copyright>Copyright (c) 2026 Jonas Kamsker</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>virtual-desktop;windows;windows-11;cli;dotnet-tool;window-management</PackageTags>
+    <PackageTags>virtual-desktop;windows;windows-10;windows-11;cli;dotnet-tool;window-management</PackageTags>
     <PackageProjectUrl>https://github.com/JKamsker/VirtualDesktopCli</PackageProjectUrl>
     <RepositoryUrl>https://github.com/JKamsker/VirtualDesktopCli</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

@@ -6,6 +6,9 @@ namespace Vd.Cli.Shell;
 /// </summary>
 public interface IVirtualDesktopShell
 {
+    /// <summary>Which features this Windows build has; unsupported ones throw <see cref="Common.CliException.Unsupported"/>.</summary>
+    ShellCapabilities Capabilities { get; }
+
     IReadOnlyList<DesktopInfo> GetDesktops();
     DesktopInfo CreateDesktop(string? name);
     void RenameDesktop(Guid desktopId, string? name);

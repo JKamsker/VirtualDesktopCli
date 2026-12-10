@@ -6,8 +6,6 @@ namespace Vd.Cli.Shell.Interop;
 /// <summary>Enumerates switcher-visible windows through the shell's application view collection.</summary>
 internal static class WindowCatalog
 {
-    private static readonly Guid ViewIid = typeof(IApplicationView).GUID;
-
     // Alt+Tab shows browser tabs as separate entries via proxy windows; they are not movable windows.
     private const string TabProxyClass = "Windows.Internal.Shell.TabProxyWindow";
 
@@ -17,22 +15,21 @@ internal static class WindowCatalog
         var processNames = new Dictionary<int, string>();
         var windows = new List<WindowInfo>();
 
-        shell.Views.GetViewsByZOrder(out var array);
+        var array = shell.Views.GetViewsByZOrder();
         try
         {
             array.GetCount(out var count);
-            var iid = ViewIid;
+            var iid = shell.Views.ViewIid;
             for (var i = 0; i < count; i++)
             {
                 try
                 {
                     array.GetAt(i, ref iid, out var obj);
-                    var view = (IApplicationView)obj;
-                    view.GetShowInSwitchers(out var showInSwitchers);
-                    if (showInSwitchers == 0)
+                    var view = shell.Views.Wrap(obj);
+                    if (view.GetShowInSwitchers() == 0)
                         continue;
 
-                    view.GetThumbnailWindow(out var hwnd);
+                    var hwnd = view.GetThumbnailWindow();
                     if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd) || NativeMethods.GetWindowClass(hwnd) == TabProxyClass)
                         continue;
 
@@ -62,7 +59,7 @@ internal static class WindowCatalog
 
     public static WindowInfo Describe(
         ShellServices shell,
-        IApplicationView view,
+        ShellView view,
         IntPtr hwnd,
         IReadOnlyDictionary<Guid, DesktopInfo> desktopsById,
         Dictionary<int, string>? processNameCache = null)
@@ -90,7 +87,7 @@ internal static class WindowCatalog
             isAppPinned);
     }
 
-    private static Guid? TryGetDesktopId(ShellServices shell, IApplicationView view, IntPtr hwnd)
+    private static Guid? TryGetDesktopId(ShellServices shell, ShellView view, IntPtr hwnd)
     {
         Guid id;
         try
@@ -99,7 +96,7 @@ internal static class WindowCatalog
         }
         catch (Exception ex) when (IsViewFailure(ex))
         {
-            view.GetVirtualDesktopId(out id);
+            id = view.GetVirtualDesktopId();
         }
 
         if (id == Guid.Empty || id == ShellGuids.AppOnAllDesktops || id == ShellGuids.WindowOnAllDesktops)
@@ -107,11 +104,11 @@ internal static class WindowCatalog
         return id;
     }
 
-    private static string? TryGetAppId(IApplicationView view)
+    private static string? TryGetAppId(ShellView view)
     {
         try
         {
-            view.GetAppUserModelId(out var appId);
+            var appId = view.GetAppUserModelId();
             return string.IsNullOrEmpty(appId) ? null : appId;
         }
         catch (Exception ex) when (IsViewFailure(ex))

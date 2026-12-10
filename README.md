@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/JKamsker/VirtualDesktopCli/actions/workflows/build.yml?query=branch%3Amain) [![NuGet](https://img.shields.io/nuget/v/VirtualDesktopCli?logo=nuget&label=nuget)](https://www.nuget.org/packages/VirtualDesktopCli) [![NuGet prerelease](https://img.shields.io/nuget/vpre/VirtualDesktopCli?logo=nuget&label=nuget%20pre)](https://www.nuget.org/packages/VirtualDesktopCli#versions-body-tab) [![Downloads](https://img.shields.io/nuget/dt/VirtualDesktopCli?logo=nuget&label=downloads)](https://www.nuget.org/packages/VirtualDesktopCli) [![Release](https://img.shields.io/github/v/release/JKamsker/VirtualDesktopCli?label=release)](https://github.com/JKamsker/VirtualDesktopCli/releases/latest) [![License: MIT](https://img.shields.io/github/license/JKamsker/VirtualDesktopCli)](https://github.com/JKamsker/VirtualDesktopCli/blob/main/LICENSE)
 
-**Windows 11 virtual desktops, windows and browser/Terminal tabs, from the command line.**
+**Windows virtual desktops, windows and browser/Terminal tabs, from the command line.**
 
 Too many windows and tabs on one desktop? `vd` lets you sort them into named desktops, one command at a time or all at once from a file you can undo.
 
@@ -110,11 +110,12 @@ The [organize-desktops](https://github.com/JKamsker/VirtualDesktopCli/blob/main/
 | [Layouts](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/layouts.md) | The layout file format, plan, apply, rollback, save and history |
 | [Scripting](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/scripting.md) | JSON output, exit codes, prompts, `--dry-run`, diagnostics |
 | [Agent skill](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/agent-skill.md) | The organize-desktops skill for Claude |
+| [Windows versions](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/windows-versions.md) | Which Windows builds work, which features need newer ones, what CI tests |
 | [Development](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/development.md) | Building, testing, releasing, source layout, porting notes |
 
 ## Requirements
 
-- Windows 11 24H2 (build 26100) or newer. The virtual desktop API is undocumented and changes between Windows releases, so `vd` refuses to run on older builds. `vd doctor` tells you whether your machine works.
+- Windows 10 1607 or newer, Windows 11, or Windows Server 2016 and later. The virtual desktop API is undocumented and changes between Windows releases, so `vd` picks the right variant for your build; a few features (desktop names, reordering, wallpapers) need newer versions. `vd doctor` shows what works on your machine, and [Windows versions](https://github.com/JKamsker/VirtualDesktopCli/blob/main/docs/windows-versions.md) has the full table.
 - For the `dotnet tool` install: the .NET 10 SDK. The standalone zip needs nothing.
 
 ## License

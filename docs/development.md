@@ -4,7 +4,7 @@ This page is for working on `vd` itself: building and testing it, finding your w
 
 ## Build from source
 
-You need the .NET 10 SDK (see `global.json`) and Windows 11 24H2 or newer to run the result.
+You need the .NET 10 SDK (see `global.json`). The result runs on Windows 10 1607 / Windows Server 2016 and newer; see [windows-versions.md](windows-versions.md) for what works where.
 
 ```powershell
 dotnet build
@@ -30,7 +30,7 @@ dotnet publish src/Vd.Cli -c Release -r win-x64 --self-contained -p:PublishSingl
   node --test "extension/test/*.test.mjs"
   ```
 
-CI runs both.
+CI runs both. `.github/workflows/windows-smoke.yml` also runs `tests/smoke/windows-smoke.ps1` on hosted Windows runners: a live test that creates, switches and removes real desktops. It changes desktops and windows, so run it yourself only on a throwaway VM.
 
 ## Source layout
 
@@ -47,11 +47,13 @@ src/Vd.Cli/
   Layouts/              one file per layout command + parser, planner, executor, undo, journal, exporter
   Setup/                the `vd setup` command
   Doctor/
-  Shell/                IVirtualDesktopShell abstraction + COM implementation
-    Interop/            ported COM interfaces, HSTRING marshalling, P/Invoke, UI Automation
+  Shell/                IVirtualDesktopShell abstraction + COM implementation, variant selection, capabilities
+    Interop/            shared COM interfaces, HSTRING marshalling, P/Invoke, UI Automation
+      Variants/         the interfaces that change between Windows builds, one file per layout
 extension/              the browser extension (one background.js, a manifest per browser family)
   test/                 node --test against a fake tabs API
 tests/Vd.Cli.Tests/     runs the real command tree against in-memory fakes (shell, browsers, Terminal)
+tests/smoke/            live smoke test for CI runners and throwaway VMs
 skills/organize-desktops/   the Claude skill (see agent-skill.md)
 ```
 
@@ -116,4 +118,5 @@ The COM interop in `src/Vd.Cli/Shell/Interop` is ported from [MScholtes/VirtualD
 - On .NET 5+, `UnmanagedType.HString` and `InterfaceIsIInspectable` are not supported. HSTRINGs are therefore marshalled through `combase.dll`, and `IApplicationView` declares the three IInspectable slots by hand.
 - App-id parameters are declared `LPWStr`, matching the native `PCWSTR`. The original passed BSTRs, which happens to work.
 - `vd` enumerates windows through the shell's application-view collection, which is what Alt+Tab uses, instead of `EnumDesktopWindows` plus title heuristics.
-- Only Windows 11 24H2+ is supported. Older builds have the same interface GUID with a different vtable, so `vd` refuses to run on them instead of calling the wrong slots.
+- Upstream ships one executable per Windows release. `vd` carries every layout (`Shell/Interop/Variants/`) and picks one at startup from the build number and update revision, then confirms it by asking explorer for the interfaces. Some releases changed the vtable without changing the GUID, so the build number decides between those. See [windows-versions.md](windows-versions.md).
+- Parameters that take an `IApplicationView` are raw interface pointers, because the view GUID changed in 1803 and 1809 while the interfaces that take views did not.

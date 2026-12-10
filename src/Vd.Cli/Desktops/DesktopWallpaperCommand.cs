@@ -27,6 +27,7 @@ public sealed class DesktopWallpaperCommand(IVirtualDesktopShell shell, CliRunti
         if (!File.Exists(path))
             throw CliException.NotFound($"Image not found: {path}", "Check the path; relative paths resolve from the current directory.");
 
+        shell.Capabilities.Require(ShellFeature.Wallpapers);
         var desktop = DesktopSelector.Resolve(settings.Desktop, shell.GetDesktops());
         var result = new Result("desktop.wallpaper", settings.DryRun, desktop.Number, desktop.Id, desktop.WallpaperPath, path);
 

@@ -36,6 +36,7 @@ public sealed class DesktopRenameCommand(IVirtualDesktopShell shell, CliRuntime 
 
     public override int Execute(CommandContext context, DesktopRenameSettings settings, CancellationToken cancellationToken)
     {
+        shell.Capabilities.Require(ShellFeature.DesktopNames);
         var desktop = DesktopSelector.Resolve(settings.Desktop, shell.GetDesktops());
         var newName = settings.Clear ? null : settings.Name!.Trim();
         var result = new Result("desktop.rename", settings.DryRun, desktop.Number, desktop.Id, desktop.Name, newName);

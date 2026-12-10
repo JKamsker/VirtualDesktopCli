@@ -5,8 +5,9 @@ using Vd.Cli.Shell.Interop;
 namespace Vd.Cli.Shell;
 
 /// <summary>
-/// <see cref="IVirtualDesktopShell"/> backed by explorer's undocumented virtual desktop COM API.
-/// Connects lazily, so help/version/usage errors never touch COM.
+/// <see cref="IVirtualDesktopShell"/> backed by explorer's undocumented virtual desktop COM API, in the interface
+/// variant of this Windows build (see <see cref="ShellVariants"/>). Connects lazily, so help/version/usage errors
+/// never touch COM.
 /// </summary>
 internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
 {
@@ -27,56 +28,42 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
         }
     }
 
+    public ShellCapabilities Capabilities => Services.Capabilities;
+
     public IReadOnlyList<DesktopInfo> GetDesktops() => Call(() =>
     {
-        var currentId = Services.Manager.GetCurrentDesktop().GetId();
-        return Services.GetDesktopObjects()
+        var currentId = Services.Desktops.GetCurrentDesktopId();
+        return Services.Desktops.GetDesktops()
             .Select((desktop, index) => ToInfo(desktop, index, currentId))
             .ToList();
     });
 
     public DesktopInfo CreateDesktop(string? name)
     {
-        var id = Call(() => Services.Manager.CreateDesktop().GetId());
+        // Checked first: a build without names must not be left with an extra, unnamed desktop.
+        if (!string.IsNullOrEmpty(name))
+            Capabilities.Require(ShellFeature.DesktopNames);
+
+        var id = Call(() => Services.Desktops.CreateDesktop());
         if (!string.IsNullOrEmpty(name))
             RenameDesktop(id, name);
         return GetDesktops().First(d => d.Id == id);
     }
 
-    public void RenameDesktop(Guid desktopId, string? name) => Call(() =>
-    {
-        var hstring = HString.Create(name);
-        try
-        {
-            Services.Manager.SetDesktopName(Services.Find(desktopId), hstring);
-        }
-        finally
-        {
-            HString.Free(hstring);
-        }
-    });
+    public void RenameDesktop(Guid desktopId, string? name) =>
+        Call(() => Services.Desktops.RenameDesktop(desktopId, name));
 
     public void SwitchToDesktop(Guid desktopId, bool animate) =>
-        Call(() => DesktopSwitcher.Switch(Services.Manager, Services.Find(desktopId), animate));
+        Call(() => Services.Desktops.SwitchDesktop(desktopId, animate));
 
     public void MoveDesktop(Guid desktopId, int targetIndex) =>
-        Call(() => Services.Manager.MoveDesktop(Services.Find(desktopId), targetIndex));
+        Call(() => Services.Desktops.MoveDesktop(desktopId, targetIndex));
 
     public void RemoveDesktop(Guid desktopId, Guid fallbackDesktopId) =>
-        Call(() => Services.Manager.RemoveDesktop(Services.Find(desktopId), Services.Find(fallbackDesktopId)));
+        Call(() => Services.Desktops.RemoveDesktop(desktopId, fallbackDesktopId));
 
-    public void SetWallpaper(Guid desktopId, string path) => Call(() =>
-    {
-        var hstring = HString.Create(path);
-        try
-        {
-            Services.Manager.SetDesktopWallpaper(Services.Find(desktopId), hstring);
-        }
-        finally
-        {
-            HString.Free(hstring);
-        }
-    });
+    public void SetWallpaper(Guid desktopId, string path) =>
+        Call(() => Services.Desktops.SetWallpaper(desktopId, path));
 
     public IReadOnlyList<WindowInfo> GetWindows()
     {
@@ -98,7 +85,7 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
     public nint GetForegroundWindow() => NativeMethods.GetForegroundWindow();
 
     public void MoveWindow(nint handle, Guid desktopId) =>
-        Call(() => WindowMover.Move(Services, handle, Services.Find(desktopId)));
+        Call(() => WindowMover.Move(Services, handle, desktopId));
 
     public void SetWindowPinned(nint handle, bool pinned) => Call(() =>
     {
@@ -113,7 +100,7 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
 
     public void SetAppPinned(nint handle, bool pinned) => Call(() =>
     {
-        RequireView(handle).GetAppUserModelId(out var appId);
+        var appId = RequireView(handle).GetAppUserModelId();
         if (Services.Pinned.IsAppIdPinned(appId) == pinned)
             return;
         if (pinned)
@@ -141,23 +128,22 @@ internal sealed class ComVirtualDesktopShell : IVirtualDesktopShell
         DesktopSwitcher.BringToForeground(handle);
     }
 
-    private IApplicationView RequireView(nint handle) =>
+    private ShellView RequireView(nint handle) =>
         Services.TryGetView(handle)
         ?? throw CliException.NotFound($"Window 0x{(long)handle:X} is not tracked by the virtual desktop shell.");
 
-    private static DesktopInfo ToInfo(IVirtualDesktop desktop, int index, Guid currentId)
+    private static DesktopInfo ToInfo(DesktopRecord desktop, int index, Guid currentId)
     {
-        var id = desktop.GetId();
-        var name = HString.ReadAndFree(desktop.GetName());
-        var wallpaper = HString.ReadAndFree(desktop.GetWallpaperPath());
+        var name = desktop.Name;
+        var wallpaper = desktop.WallpaperPath;
         var number = index + 1;
 
         return new DesktopInfo(
             number,
-            id,
+            desktop.Id,
             string.IsNullOrEmpty(name) ? null : name,
             string.IsNullOrEmpty(name) ? $"Desktop {number}" : name,
-            id == currentId,
+            desktop.Id == currentId,
             string.IsNullOrEmpty(wallpaper) ? null : wallpaper);
     }
 

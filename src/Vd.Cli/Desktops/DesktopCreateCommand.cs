@@ -24,6 +24,8 @@ public sealed class DesktopCreateCommand(IVirtualDesktopShell shell, CliRuntime 
     public override int Execute(CommandContext context, DesktopCreateSettings settings, CancellationToken cancellationToken)
     {
         var name = string.IsNullOrWhiteSpace(settings.Name) ? null : settings.Name.Trim();
+        if (name is not null)
+            shell.Capabilities.Require(ShellFeature.DesktopNames);
 
         if (settings.DryRun)
         {

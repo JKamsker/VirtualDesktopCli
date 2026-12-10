@@ -1,66 +1,80 @@
 using System.Runtime.InteropServices;
+using Vd.Cli.Common;
+using Vd.Cli.Shell.Interop.Variants;
 
 namespace Vd.Cli.Shell.Interop;
 
-/// <summary>Connected COM objects from explorer's immersive shell.</summary>
+/// <summary>Connected COM objects from explorer's immersive shell, in the interface variant of this Windows build.</summary>
 internal sealed class ShellServices
 {
-    private static readonly Guid DesktopIid = typeof(IVirtualDesktop).GUID;
-
     private ShellServices(
-        IVirtualDesktopManagerInternal manager,
+        ShellVariant variant,
+        IDesktopInterop desktops,
+        ViewCollection views,
         IVirtualDesktopManager publicManager,
-        IApplicationViewCollection views,
-        IVirtualDesktopPinnedApps pinned)
+        PinnedApps pinned)
     {
-        Manager = manager;
-        PublicManager = publicManager;
+        Variant = variant;
+        Desktops = desktops;
         Views = views;
+        PublicManager = publicManager;
         Pinned = pinned;
     }
 
-    public IVirtualDesktopManagerInternal Manager { get; }
+    public ShellVariant Variant { get; }
+    public IDesktopInterop Desktops { get; }
+    public ViewCollection Views { get; }
     public IVirtualDesktopManager PublicManager { get; }
-    public IApplicationViewCollection Views { get; }
-    public IVirtualDesktopPinnedApps Pinned { get; }
+    public PinnedApps Pinned { get; }
 
-    public static ShellServices Connect()
+    public ShellCapabilities Capabilities => Desktops.Capabilities;
+
+    public static ShellServices Connect() => Connect(ShellCompatibility.CurrentBuild, ShellCompatibility.CurrentUbr);
+
+    /// <summary>
+    /// Tries the variants of <see cref="ShellVariants.Candidates"/> in order: the one the build and UBR point to,
+    /// then neighbours with other IIDs. Explorer answers E_NOINTERFACE for interfaces it does not have, so a wrong
+    /// guess is detected before any call into a vtable.
+    /// </summary>
+    public static ShellServices Connect(int build, int ubr)
     {
+        var candidates = ShellVariants.Candidates(build, ubr);
+        if (candidates.Count == 0)
+            ShellCompatibility.EnsureSupported();
+
         var shell = (IShellServiceProvider)CreateInstance(ShellGuids.ImmersiveShell);
-
-        return new ShellServices(
-            Query<IVirtualDesktopManagerInternal>(shell, ShellGuids.VirtualDesktopManagerInternalService),
-            (IVirtualDesktopManager)CreateInstance(ShellGuids.VirtualDesktopManager),
-            Query<IApplicationViewCollection>(shell, typeof(IApplicationViewCollection).GUID),
-            Query<IVirtualDesktopPinnedApps>(shell, ShellGuids.VirtualDesktopPinnedAppsService));
-    }
-
-    public List<IVirtualDesktop> GetDesktopObjects()
-    {
-        Manager.GetDesktops(out var array);
-        try
+        var failures = new List<string>();
+        foreach (var variant in candidates)
         {
-            array.GetCount(out var count);
-            var desktops = new List<IVirtualDesktop>(count);
-            var iid = DesktopIid;
-            for (var i = 0; i < count; i++)
+            var note = failures.Count == 0
+                ? null
+                : $"Variant {candidates[0].Id}, which build {build}.{ubr} points to, did not answer; vd uses neighbour {variant.Id}.";
+            (IDesktopInterop Desktops, ViewCollection Views) connected;
+            try
             {
-                array.GetAt(i, ref iid, out var obj);
-                desktops.Add((IVirtualDesktop)obj);
+                connected = VariantConnector.Connect(variant, shell, build, ubr, note);
+            }
+            catch (Exception ex) when (VariantConnector.IsMismatch(ex))
+            {
+                failures.Add($"{variant.Id} ({variant.Releases})");
+                continue;
             }
 
-            return desktops;
+            // The same on every variant.
+            return new ShellServices(
+                variant,
+                connected.Desktops,
+                connected.Views,
+                (IVirtualDesktopManager)CreateInstance(ShellGuids.VirtualDesktopManager),
+                new PinnedApps(Query<IVirtualDesktopPinnedApps>(shell, ShellGuids.VirtualDesktopPinnedAppsService)));
         }
-        finally
-        {
-            Marshal.ReleaseComObject(array);
-        }
+
+        throw CliException.Unsupported(
+            $"Windows build {build}.{ubr} does not have the virtual desktop interfaces vd knows for it (tried variant {string.Join(", then ", failures)}).",
+            ShellCompatibility.ReportHint);
     }
 
-    public IVirtualDesktop Find(Guid desktopId) => Manager.FindDesktop(ref desktopId);
-
-    public IApplicationView? TryGetView(IntPtr hwnd) =>
-        Views.GetViewForHwnd(hwnd, out var view) == 0 ? view : null;
+    public ShellView? TryGetView(IntPtr hwnd) => Views.TryGetView(hwnd);
 
     private static object CreateInstance(Guid clsid)
     {

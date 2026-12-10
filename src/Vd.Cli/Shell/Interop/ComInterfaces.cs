@@ -1,7 +1,9 @@
-// Undocumented Windows 11 24H2+ virtual desktop COM interfaces.
-// Ported from https://github.com/MScholtes/VirtualDesktop (MIT, Markus Scholtes), VirtualDesktop11-24H2.cs.
+// Virtual desktop COM interfaces that are the same on every supported build (Windows 10 1607 and later).
+// The ones that change between releases live in Variants/, one file per layout.
+// Ported from https://github.com/MScholtes/VirtualDesktop (MIT, Markus Scholtes).
 // Differences from the original:
-// - IApplicationView is declared as IUnknown with explicit IInspectable slots (.NET 5+ has no WinRT marshalling).
+// - Parameters that take an IApplicationView are raw IntPtr interface pointers (see ShellView.Pass), because the
+//   view's IID differs between builds while these interfaces do not.
 // - HSTRING parameters are raw IntPtr handled by HString (UnmanagedType.HString is not supported on .NET 5+).
 // - Only the vtable slots up to the last method we call are declared; order still matters.
 using System.Runtime.InteropServices;
@@ -29,98 +31,6 @@ internal struct NativeRect
     public int Bottom;
 }
 
-[ComImport]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-[Guid("372E1D3B-38D3-42E4-A15B-8AB2B178F513")]
-internal interface IApplicationView
-{
-    // IInspectable
-    void GetIids(out uint iidCount, out IntPtr iids);
-    void GetRuntimeClassName(out IntPtr className);
-    void GetTrustLevel(out int trustLevel);
-
-    // IApplicationView
-    void SetFocus();
-    void SwitchTo();
-    void TryInvokeBack(IntPtr callback);
-    void GetThumbnailWindow(out IntPtr hwnd);
-    void GetMonitor(out IntPtr immersiveMonitor);
-    void GetVisibility(out int visibility);
-    void SetCloak(int cloakType, int unknown);
-    void GetPosition(ref Guid guid, out IntPtr position);
-    void SetPosition(ref IntPtr position);
-    void InsertAfterWindow(IntPtr hwnd);
-    void GetExtendedFramePosition(out NativeRect rect);
-    void GetAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] out string id);
-    void SetAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] string id);
-    void IsEqualByAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] string id, out int result);
-    void GetViewState(out uint state);
-    void SetViewState(uint state);
-    void GetNeediness(out int neediness);
-    void GetLastActivationTimestamp(out ulong timestamp);
-    void SetLastActivationTimestamp(ulong timestamp);
-    void GetVirtualDesktopId(out Guid guid);
-    void SetVirtualDesktopId(ref Guid guid);
-    void GetShowInSwitchers(out int flag);
-}
-
-[ComImport]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-[Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5")]
-internal interface IApplicationViewCollection
-{
-    void GetViews(out IObjectArray array);
-    void GetViewsByZOrder(out IObjectArray array);
-    void GetViewsByAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] string id, out IObjectArray array);
-
-    [PreserveSig]
-    int GetViewForHwnd(IntPtr hwnd, out IApplicationView view);
-}
-
-[ComImport]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-[Guid("3F07F4BE-B107-441A-AF0F-39D82529072C")]
-internal interface IVirtualDesktop
-{
-    bool IsViewVisible(IApplicationView view);
-    Guid GetId();
-    IntPtr GetName(); // HSTRING, caller frees
-    IntPtr GetWallpaperPath(); // HSTRING, caller frees
-    bool IsRemote();
-}
-
-[ComImport]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-[Guid("53F5CA0B-158F-4124-900C-057158060B27")]
-internal interface IVirtualDesktopManagerInternal
-{
-    int GetCount();
-    void MoveViewToDesktop(IApplicationView view, IVirtualDesktop desktop);
-    bool CanViewMoveDesktops(IApplicationView view);
-    IVirtualDesktop GetCurrentDesktop();
-    void GetDesktops(out IObjectArray desktops);
-
-    [PreserveSig]
-    int GetAdjacentDesktop(IVirtualDesktop from, int direction, out IVirtualDesktop desktop);
-
-    void SwitchDesktop(IVirtualDesktop desktop);
-    void SwitchDesktopAndMoveForegroundView(IVirtualDesktop desktop);
-    IVirtualDesktop CreateDesktop();
-    void MoveDesktop(IVirtualDesktop desktop, int index);
-    void RemoveDesktop(IVirtualDesktop desktop, IVirtualDesktop fallback);
-    IVirtualDesktop FindDesktop(ref Guid desktopId);
-    void GetDesktopSwitchIncludeExcludeViews(IVirtualDesktop desktop, out IObjectArray unknown1, out IObjectArray unknown2);
-    void SetDesktopName(IVirtualDesktop desktop, IntPtr name); // HSTRING
-    void SetDesktopWallpaper(IVirtualDesktop desktop, IntPtr path); // HSTRING
-    void UpdateWallpaperPathForAllDesktops(IntPtr path); // HSTRING
-    void CopyDesktopState(IApplicationView view0, IApplicationView view1);
-    void CreateRemoteDesktop(IntPtr path, out IVirtualDesktop desktop);
-    void SwitchRemoteDesktop(IVirtualDesktop desktop, IntPtr switchType);
-    void SwitchDesktopWithAnimation(IVirtualDesktop desktop);
-    void GetLastActiveDesktop(out IVirtualDesktop desktop);
-    void WaitForAnimationToComplete();
-}
-
 // Public, documented interface (shobjidl_core.h).
 [ComImport]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -140,9 +50,9 @@ internal interface IVirtualDesktopPinnedApps
     bool IsAppIdPinned([MarshalAs(UnmanagedType.LPWStr)] string appId);
     void PinAppID([MarshalAs(UnmanagedType.LPWStr)] string appId);
     void UnpinAppID([MarshalAs(UnmanagedType.LPWStr)] string appId);
-    bool IsViewPinned(IApplicationView view);
-    void PinView(IApplicationView view);
-    void UnpinView(IApplicationView view);
+    bool IsViewPinned(IntPtr view); // IApplicationView*
+    void PinView(IntPtr view); // IApplicationView*
+    void UnpinView(IntPtr view); // IApplicationView*
 }
 
 [ComImport]
@@ -161,4 +71,20 @@ internal interface IShellServiceProvider
 {
     [return: MarshalAs(UnmanagedType.IUnknown)]
     object QueryService(ref Guid service, ref Guid riid);
+}
+
+/// <summary><see cref="IVirtualDesktopPinnedApps"/> for the view wrappers of any variant.</summary>
+internal sealed class PinnedApps(IVirtualDesktopPinnedApps pinned)
+{
+    public bool IsAppIdPinned(string appId) => pinned.IsAppIdPinned(appId);
+
+    public void PinAppID(string appId) => pinned.PinAppID(appId);
+
+    public void UnpinAppID(string appId) => pinned.UnpinAppID(appId);
+
+    public bool IsViewPinned(ShellView view) => view.Pass(pinned.IsViewPinned);
+
+    public void PinView(ShellView view) => view.Pass(pinned.PinView);
+
+    public void UnpinView(ShellView view) => view.Pass(pinned.UnpinView);
 }

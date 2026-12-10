@@ -9,40 +9,85 @@ using Vd.Cli.Tabs.Setup;
 namespace Vd.Cli.Doctor;
 
 /// <summary>
-/// Checks whether vd can talk to the virtual desktop shell on this machine. Always prints the report;
-/// exits 6 (unsupported) when vd cannot manage desktops here, so scripts can gate on it.
+/// Checks whether vd can talk to the virtual desktop shell on this machine, which interface variant it uses and
+/// which features this Windows build has. Always prints the report; exits 6 (unsupported) when vd cannot manage
+/// desktops here, so scripts can gate on it.
 /// </summary>
 public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge, BrowserSetup setup, CliRuntime runtime)
     : Command<GlobalSettings>
 {
-    /// <param name="Informational">Optional features (browser tabs) never make vd unhealthy.</param>
-    public sealed record Check(string Name, bool Ok, string Detail, bool Informational = false);
+    /// <param name="Informational">Optional features (browser tabs, features of newer Windows) never make vd unhealthy.</param>
+    /// <param name="Warning">Works, but deserves a look (e.g. a build newer than vd knows).</param>
+    public sealed record Check(string Name, bool Ok, string Detail, bool Informational = false, bool Warning = false);
 
-    public sealed record Result(bool Healthy, int WindowsBuild, int MinimumBuild, IReadOnlyList<Check> Checks);
+    /// <param name="Variant">The interface variant vd talks to (see docs/windows-versions.md); null when unsupported.</param>
+    /// <param name="Capabilities">What this build can do; null when vd could not connect.</param>
+    public sealed record Result(
+        bool Healthy,
+        int WindowsBuild,
+        int Ubr,
+        int MinimumBuild,
+        string? Variant,
+        ShellCapabilities? Capabilities,
+        IReadOnlyList<Check> Checks);
 
     public override int Execute(CommandContext context, GlobalSettings settings, CancellationToken cancellationToken)
     {
+        var build = ShellCompatibility.CurrentBuild;
+        var ubr = ShellCompatibility.CurrentUbr;
+        var expected = ShellCompatibility.CurrentVariant;
         var checks = new List<Check>
         {
-            new("Windows build", ShellCompatibility.IsSupported,
-                $"{ShellCompatibility.CurrentBuild} (needs {ShellCompatibility.MinimumBuild}+)"),
+            new("Windows build", expected is not null, expected is null
+                ? $"{build}.{ubr}: {ShellVariants.UnsupportedReason(build) ?? "not supported"}"
+                : $"{build}.{ubr}, {expected.Releases} (needs {ShellCompatibility.MinimumBuild}+)"),
         };
 
-        IReadOnlyList<WindowInfo>? windows = null;
-        if (ShellCompatibility.IsSupported)
+        if (expected is not null && ShellCompatibility.IsNewerThanKnown)
         {
+            checks.Add(new("Newer build", true,
+                $"build {build} is newer than {ShellVariants.NewestKnownBuild}, the newest build vd was checked against; vd uses variant {expected.Id}",
+                Informational: true, Warning: true));
+        }
+
+        ShellCapabilities? capabilities = null;
+        IReadOnlyList<WindowInfo>? windows = null;
+        if (expected is not null)
+        {
+            checks.Add(Probe("Shell interface", () =>
+            {
+                capabilities = shell.Capabilities;
+                return $"variant {capabilities.Variant}, {capabilities.Platform}" + (capabilities.Note is { } note ? $". {note}" : string.Empty);
+            }));
             checks.Add(Probe("Desktop API", () => $"{shell.GetDesktops().Count} desktops"));
             checks.Add(Probe("Window API", () => $"{(windows = shell.GetWindows()).Count} switchable windows"));
         }
 
+        if (capabilities is not null)
+        {
+            foreach (var feature in ShellCapabilities.AllFeatures)
+            {
+                var available = capabilities.Supports(feature);
+                checks.Add(new(ShellCapabilities.Label(feature), available,
+                    available ? "available" : ShellCapabilities.Requirement(feature), Informational: true));
+            }
+        }
+
         checks.AddRange(TabChecks(windows));
 
-        var result = new Result(checks.Where(c => !c.Informational).All(c => c.Ok), ShellCompatibility.CurrentBuild, ShellCompatibility.MinimumBuild, checks);
+        var result = new Result(
+            checks.Where(c => !c.Informational).All(c => c.Ok),
+            build,
+            ubr,
+            ShellCompatibility.MinimumBuild,
+            capabilities?.Variant ?? expected?.Id,
+            capabilities,
+            checks);
         var failing = checks.Where(c => !c.Ok && !c.Informational).ToList();
         var error = result.Healthy ? null : new JsonError(
             "unsupported",
             $"vd cannot manage virtual desktops here: {string.Join("; ", failing.Select(c => $"{c.Name}: {c.Detail}"))}.",
-            ShellCompatibility.IsSupported ? "Restart Explorer or sign out and in again, then run 'vd doctor' again." : $"vd needs Windows 11 build {ShellCompatibility.MinimumBuild} or newer.",
+            Hint(expected),
             ExitCodes.Conflict);
 
         runtime.Emit(result, console =>
@@ -50,7 +95,7 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
             var table = new Table().Border(TableBorder.Simple).AddColumn("Check").AddColumn("Status").AddColumn("Detail");
             foreach (var check in checks)
             {
-                var status = check.Ok ? "[green]ok[/]" : check.Informational ? "[grey]off[/]" : "[red]fail[/]";
+                var status = check.Warning ? "[yellow]warn[/]" : check.Ok ? "[green]ok[/]" : check.Informational ? "[grey]off[/]" : "[red]fail[/]";
                 table.AddRow(check.Name, status, Markup.Escape(check.Detail));
             }
 
@@ -58,6 +103,15 @@ public sealed class DoctorCommand(IVirtualDesktopShell shell, ITabBridge bridge,
             console.MarkupLine(result.Healthy ? "[green]vd can manage virtual desktops here.[/]" : "[red]vd cannot manage virtual desktops here.[/]");
         }, error);
         return error?.ExitCode ?? ExitCodes.Success;
+    }
+
+    private static string Hint(ShellVariant? expected)
+    {
+        if (expected is null)
+            return $"vd supports Windows 10 1607 / Windows Server 2016 (build {ShellCompatibility.MinimumBuild}) and newer; see docs/windows-versions.md.";
+        if (ShellCompatibility.IsNewerThanKnown)
+            return ShellCompatibility.ReportHint;
+        return "Restart Explorer or sign out and in again, then run 'vd doctor' again. If it keeps failing, report 'vd doctor --json' at https://github.com/JKamsker/VirtualDesktopCli/issues.";
     }
 
     /// <param name="windows">Open windows, to tell "not running" from "running without the extension"; null when unknown.</param>

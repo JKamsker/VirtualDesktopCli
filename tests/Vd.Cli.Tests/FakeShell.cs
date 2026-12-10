@@ -25,6 +25,9 @@ internal sealed class FakeShell : IVirtualDesktopShell
 
     public CallLog Calls { get; } = new("shell");
 
+    /// <summary>What the simulated Windows build can do; everything by default, like Windows 11 24H2.</summary>
+    public ShellCapabilities Capabilities { get; set; } = ShellCapabilities.Full;
+
     public nint Foreground { get; set; } = 0x200;
 
     /// <summary>Windows that refuse to move or be pinned, like elevated or system windows.</summary>

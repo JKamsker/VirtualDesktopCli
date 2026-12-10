@@ -24,6 +24,7 @@ public sealed class DesktopMoveCommand(IVirtualDesktopShell shell, CliRuntime ru
 
     public override int Execute(CommandContext context, DesktopMoveSettings settings, CancellationToken cancellationToken)
     {
+        shell.Capabilities.Require(ShellFeature.ReorderDesktops);
         var desktops = shell.GetDesktops();
         var desktop = DesktopSelector.Resolve(settings.Desktop, desktops);
         var position = ParsePosition(settings.Position, desktops.Count);

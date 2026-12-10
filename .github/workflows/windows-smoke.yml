@@ -1,0 +1,61 @@
+name: Windows smoke
+
+# Runs vd against the real virtual desktop shell of each hosted Windows image. Hosted runners are throwaway VMs with an
+# interactive console session and explorer running, so the smoke test may create, switch and remove desktops there.
+# Hosted images cover only two of vd's interface variants (docs/windows-versions.md):
+#   windows-2022   Windows Server 2022, build 20348   variant D (no reorder, no wallpapers, no animation)
+#   windows-2025   Windows Server 2025, build 26100   variant I (everything)
+#   windows-11-arm Windows 11 ARM64,    build 26200   variant I; SetForegroundWindow fails there, so nothing checks focus
+# The other variants (Windows 10, Windows 11 21H2 to 23H2, Server 2016/2019) are covered by unit tests only.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # windows-2022 and windows-11-arm are not verified yet; only windows-2025 must pass.
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            variant: I
+            experimental: false
+          - os: windows-2022
+            variant: D
+            experimental: true
+          - os: windows-11-arm
+            variant: I
+            experimental: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: Unit tests
+        run: dotnet test -c Release --no-build
+
+      - name: Live smoke test
+        shell: pwsh
+        env:
+          EXPECT_VARIANT: ${{ matrix.variant }}
+        run: ./tests/smoke/windows-smoke.ps1 -Vd ./src/Vd.Cli/bin/Release/net10.0/vd.exe -ExpectVariant $env:EXPECT_VARIANT

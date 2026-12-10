@@ -42,6 +42,8 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         if (file.Options.Order)
             PlanOrder(planned, desktops, context);
 
+        RequireShellFeatures(file, context.Changes);
+
         PlanTerminalTitles(file, current, foreground, context);
 
         var others = file.Options.Others is { } othersName ? ResolveOthers(file, othersName, planned, desktops) : null;
@@ -85,6 +87,15 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         }
 
         return new LayoutPlan(file, planned, Ordered(context.Changes), context.Notes, context.InPlace);
+    }
+
+    /// <summary>Older Windows builds cannot name or reorder desktops; such a layout fails as a whole, before any change.</summary>
+    private void RequireShellFeatures(LayoutFile file, List<LayoutChange> changes)
+    {
+        if (changes.Any(c => c is CreateDesktopChange or RenameDesktopChange))
+            shell.Capabilities.Require(ShellFeature.DesktopNames, $"Layout {file.Path} creates or renames desktops, and a layout names every desktop it creates.");
+        if (changes.Any(c => c is MoveDesktopChange))
+            shell.Capabilities.Require(ShellFeature.ReorderDesktops, $"Layout {file.Path} sets options.order: true; remove it to keep the current order.");
     }
 
     /// <summary>Desktops first, then Terminal titles (before their windows can leave), then tabs, then windows.</summary>

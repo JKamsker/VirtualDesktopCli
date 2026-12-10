@@ -9,39 +9,39 @@ internal static class WindowMover
     public const string ElevatedHint =
         "Some system and elevated windows refuse desktop moves. Run vd elevated if the target app runs as administrator.";
 
-    public static void Move(ShellServices shell, IntPtr hwnd, IVirtualDesktop desktop)
+    public static void Move(ShellServices shell, IntPtr hwnd, Guid desktopId)
     {
         NativeMethods.GetWindowThreadProcessId(hwnd, out var processId);
 
         // Our own windows can use the public, documented API.
-        if (processId == Environment.ProcessId && TryMoveOwnWindow(shell, hwnd, desktop))
+        if (processId == Environment.ProcessId && TryMoveOwnWindow(shell, hwnd, desktopId))
             return;
 
         var view = shell.TryGetView(hwnd);
-        if (view is not null && shell.Manager.CanViewMoveDesktops(view))
+        if (view is not null && shell.Desktops.CanViewMoveDesktops(view))
         {
-            shell.Manager.MoveViewToDesktop(view, desktop);
+            shell.Desktops.MoveViewToDesktop(view, desktopId);
             return;
         }
 
         // Some apps (e.g. owned/child frames) only move via what Windows considers the main window.
         var mainWindow = GetMainWindow(processId);
         var mainView = mainWindow != IntPtr.Zero && mainWindow != hwnd ? shell.TryGetView(mainWindow) : null;
-        if (mainView is null || !shell.Manager.CanViewMoveDesktops(mainView))
+        if (mainView is null || !shell.Desktops.CanViewMoveDesktops(mainView))
         {
             throw CliException.Conflict(
                 $"Window 0x{(long)hwnd:X} cannot be moved between desktops.",
                 ElevatedHint);
         }
 
-        shell.Manager.MoveViewToDesktop(mainView, desktop);
+        shell.Desktops.MoveViewToDesktop(mainView, desktopId);
     }
 
-    private static bool TryMoveOwnWindow(ShellServices shell, IntPtr hwnd, IVirtualDesktop desktop)
+    private static bool TryMoveOwnWindow(ShellServices shell, IntPtr hwnd, Guid desktopId)
     {
         try
         {
-            var id = desktop.GetId();
+            var id = desktopId;
             shell.PublicManager.MoveWindowToDesktop(hwnd, ref id);
             return true;
         }

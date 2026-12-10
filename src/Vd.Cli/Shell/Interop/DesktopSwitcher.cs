@@ -1,33 +1,48 @@
 namespace Vd.Cli.Shell.Interop;
 
 /// <summary>
-/// Switches desktops the way MScholtes' MakeVisible does: briefly hand focus to the taskbar so
-/// taskbar buttons do not flash, switch, then minimize the taskbar focus away again.
+/// Switches desktops the way MScholtes' MakeVisible does: briefly hand focus to a shell window so taskbar buttons
+/// do not flash, switch, then minimize the focus away again. Which shell window depends on the Windows build.
 /// </summary>
 internal static class DesktopSwitcher
 {
-    public static void Switch(IVirtualDesktopManagerInternal manager, IVirtualDesktop target, bool animate)
-    {
-        var focusHost = animate
-            ? NativeMethods.FindWindow("Shell_TrayWnd", string.Empty)
-            : NativeMethods.FindWindow("XamlExplorerHostIslandWindow", null);
+    /// <summary>Windows 11 24H2 and later (variant I): the taskbar when animating, else the XAML host window.</summary>
+    public static IntPtr ModernFocusHost(bool animate) => animate
+        ? NativeMethods.FindWindow("Shell_TrayWnd", string.Empty)
+        : NativeMethods.FindWindow("XamlExplorerHostIslandWindow", null);
 
+    /// <summary>Windows 10 to Windows 11 23H2 (variants A to H): the desktop window, "Program Manager".</summary>
+    public static IntPtr ClassicFocusHost() => NativeMethods.FindWindow("Progman", null);
+
+    /// <param name="focusHost">Shell window that holds the focus during the switch; zero to skip the focus dance.</param>
+    /// <param name="switchDesktop">The variant's own switch call(s).</param>
+    public static void Switch(IntPtr focusHost, Action switchDesktop)
+    {
         if (focusHost != IntPtr.Zero)
             StealForeground(focusHost);
 
-        manager.WaitForAnimationToComplete();
-        if (animate)
-        {
-            manager.SwitchDesktopWithAnimation(target);
-            manager.WaitForAnimationToComplete();
-        }
-        else
-        {
-            manager.SwitchDesktop(target);
-        }
+        switchDesktop();
 
         if (focusHost != IntPtr.Zero)
             NativeMethods.ShowWindow(focusHost, NativeMethods.SW_MINIMIZE);
+    }
+
+    /// <summary>
+    /// Builds with the animation slots (variants G, H, I): wait for a running animation, then switch with or without
+    /// one. Before 22621.2215 there is no animation API; those variants call SwitchDesktop directly.
+    /// </summary>
+    public static void SwitchAnimated(bool animate, Action waitForAnimation, Action switchPlain, Action switchAnimated)
+    {
+        waitForAnimation();
+        if (animate)
+        {
+            switchAnimated();
+            waitForAnimation();
+        }
+        else
+        {
+            switchPlain();
+        }
     }
 
     /// <summary>

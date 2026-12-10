@@ -1,8 +1,11 @@
 # Third-party notices
 
-`src/Vd.Cli/Shell/Interop/*` ports the virtual desktop COM interface definitions and the
-window-move / desktop-switch techniques from [MScholtes/VirtualDesktop](https://github.com/MScholtes/VirtualDesktop)
-(`VirtualDesktop11-24H2.cs`), licensed as follows:
+`src/Vd.Cli/Shell/Interop/**` ports the virtual desktop COM interface definitions and the
+window-move / desktop-switch techniques from [MScholtes/VirtualDesktop](https://github.com/MScholtes/VirtualDesktop):
+`VirtualDesktop11-24H2.cs`, `VirtualDesktop11.cs`, `VirtualDesktop.cs`, `VirtualDesktopServer2016.cs` and
+`VirtualDesktopServer2022.cs`, plus the interfaces of files removed from that repository in earlier versions
+(`VirtualDesktop1803.cs`, `VirtualDesktop11-21H2.cs`, `VirtualDesktop11-22H2.cs`, `VirtualDesktop11-23H2.cs`).
+They are licensed as follows:
 
 ```text
 MIT License

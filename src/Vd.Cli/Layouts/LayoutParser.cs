@@ -104,7 +104,7 @@ public static partial class LayoutParser
 
         private LayoutDesktop Desktop(YamlNode node)
         {
-            var map = Map(node, "a desktop entry", "name", "from", "windows", "tabs");
+            var map = Map(node, "a desktop entry", "name", "from", "windows", "tabs", "launch");
             var name = Scalar(Required(map, node, "name", "a desktop entry"), "name");
             var from = map.TryGetValue("from", out var fromNode) ? Scalar(fromNode, "from") : null;
 
@@ -114,8 +114,112 @@ public static partial class LayoutParser
             var tabs = map.TryGetValue("tabs", out var tabsNode)
                 ? Sequence(tabsNode, "tabs").Select(TabRule).ToList()
                 : [];
+            var launch = map.TryGetValue("launch", out var launchNode)
+                ? Sequence(launchNode, "launch").Select(Launch).ToList()
+                : [];
 
-            return new LayoutDesktop(name, from, windows, tabs, Line(node));
+            return new LayoutDesktop(name, from, windows, tabs, launch, Line(node));
+        }
+
+        /// <summary>
+        /// <c>- run: PROGRAM</c> with <c>args:</c> and <c>window:</c>, or <c>- url: URL</c> with <c>browser:</c> and
+        /// <c>tab:</c>; both take <c>timeout:</c> (seconds). A program entry must say how to recognize its window,
+        /// or vd could not tell that it runs already and would start it on every apply.
+        /// </summary>
+        private LayoutLaunch Launch(YamlNode node)
+        {
+            var map = Map(node, "a launch entry", "run", "args", "window", "url", "browser", "tab", "timeout");
+            var hasRun = map.TryGetValue("run", out var runNode);
+            var hasUrl = map.TryGetValue("url", out var urlNode);
+            if (hasRun == hasUrl)
+            {
+                throw Fail(node, hasRun
+                    ? "a launch entry has both 'run:' and 'url:'; give each its own '- ' entry."
+                    : "a launch entry needs 'run:' (a program to start) or 'url:' (a page to open).");
+            }
+
+            var timeout = map.TryGetValue("timeout", out var timeoutNode) ? Timeout(timeoutNode) : LayoutLaunch.DefaultTimeout;
+
+            if (hasRun)
+            {
+                foreach (var key in new[] { "browser", "tab" })
+                {
+                    if (map.TryGetValue(key, out var misplaced))
+                        throw Fail(misplaced, $"'{key}:' belongs to a page entry ('url:'), not to a program entry ('run:').");
+                }
+
+                var run = Scalar(runNode!, "run");
+                var args = map.TryGetValue("args", out var argsNode) ? Arguments(argsNode) : [];
+                var windowNode = map.TryGetValue("window", out var w)
+                    ? w
+                    : throw Fail(node, $"'run: {run}' needs 'window:', a selector like proc:NAME&title:TEXT: if a window matches it, '{run}' "
+                        + "is running already and is not started again; otherwise vd starts it and moves the window that matches.");
+                var window = Scalar(windowNode, "window");
+                WindowQuery? query = null;
+                Validate(windowNode, () => query = WindowSelector.Parse(window));
+                if (query!.Kind is WindowQueryKind.Active or WindowQueryKind.Handle or WindowQueryKind.ProcessId)
+                {
+                    throw Fail(windowNode, $"'window: {window}' names a window that is different every time; use proc:NAME, title:TEXT "
+                        + "or proc:NAME&title:TEXT, so vd can tell whether the program runs already.");
+                }
+
+                return new LayoutLaunch(run, args, null, null, window, timeout, Line(node));
+            }
+
+            foreach (var key in new[] { "args", "window" })
+            {
+                if (map.TryGetValue(key, out var misplaced))
+                    throw Fail(misplaced, $"'{key}:' belongs to a program entry ('run:'), not to a page entry ('url:'). A page is recognized by 'tab:'.");
+            }
+
+            var url = Scalar(urlNode!, "url");
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                throw Fail(urlNode!, $"'url: {url}' is not a web address; it has to start with http:// or https://.");
+
+            string? browser = null;
+            if (map.TryGetValue("browser", out var browserNode))
+            {
+                var text = Scalar(browserNode, "browser").ToLowerInvariant();
+                browser = text == "default" ? null
+                    : TabApps.Find(text) is { Key: not TabApps.Terminal } app ? app.Key
+                    : throw Fail(browserNode, $"'browser: {text}' is not a browser vd knows; use {BrowserSyntax}.");
+            }
+
+            var tab = $"url:{url}";
+            if (map.TryGetValue("tab", out var tabNode))
+            {
+                tab = Scalar(tabNode, "tab");
+                var selector = tab;
+                Validate(tabNode, () => TabSelector.Parse(selector));
+            }
+
+            return new LayoutLaunch(null, [], url, browser, tab, timeout, Line(node));
+        }
+
+        public const string BrowserSyntax = "default, edge, chrome, firefox, brave, opera or vivaldi";
+
+        /// <summary>A list of arguments, each passed to the program as it is written (not trimmed, never split).</summary>
+        private List<string> Arguments(YamlNode node)
+        {
+            if (node is YamlScalarNode scalar && !IsNull(scalar))
+            {
+                throw Fail(node, "'args' must be a list with one argument per item, like args: [\"--new-window\", \"C:\\\\src\\\\orion\"]; "
+                    + "vd never splits a line into arguments.");
+            }
+
+            return Sequence(node, "args").Select(item => item is YamlScalarNode { Value: { } value } argument && !IsNull(argument)
+                    ? value
+                    : throw Fail(item, "each item of 'args' must be a single value."))
+                .ToList();
+        }
+
+        private TimeSpan Timeout(YamlNode node)
+        {
+            var text = Scalar(node, "timeout");
+            var number = text.EndsWith('s') ? text[..^1].TrimEnd() : text;
+            if (!double.TryParse(number, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds) || seconds < 1 || seconds > 300)
+                throw Fail(node, $"'timeout: {text}' must be a number of seconds from 1 to 300 (default {LayoutLaunch.DefaultTimeout.TotalSeconds:0}).");
+            return TimeSpan.FromSeconds(seconds);
         }
 
         private LayoutRule WindowRule(YamlNode node)

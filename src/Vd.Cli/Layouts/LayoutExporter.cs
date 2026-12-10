@@ -275,7 +275,8 @@ public static partial class LayoutExporter
         var yaml = new SerializerBuilder().WithQuotingNecessaryStrings().Build().Serialize(document);
         var header = new StringBuilder()
             .AppendLine($"# vd layout, saved {time:yyyy-MM-dd HH:mm}. Apply with 'vd layout apply <this file>'; undo with 'vd layout rollback'.")
-            .AppendLine("# Unnamed desktops are claimed by id ('from:'), so they keep their place after a reorder.");
+            .AppendLine("# Unnamed desktops are claimed by id ('from:'), so they keep their place after a reorder.")
+            .AppendLine("# Programs to start when they are missing go under 'launch:' of a desktop; save never writes those (see docs/layouts.md).");
         if (export.Unsaved.Count > 0)
         {
             header.AppendLine($"# Not saved, because nothing about them lasts (they stay where they are when this is applied):");

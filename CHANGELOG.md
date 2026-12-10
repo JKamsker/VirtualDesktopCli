@@ -14,7 +14,10 @@ The first release that manages more than desktops and windows.
 - **Declarative layouts.** `vd layout plan|apply|rollback|save|history` with YAML or JSON files. Every change is journaled before it is made, so a full or partial apply can be rolled back; plan ids (`apply --expect`) guarantee you apply the plan you reviewed.
 - **Older Windows.** Windows 10 1607+, Windows 11 21H2+ and Windows Server 2016+ through nine shell interface variants chosen by build number. Features a build lacks fail with a clear `unsupported` error; `vd doctor` shows the variant and feature list.
 - **Agent skill** `organize-desktops` (also in the [JKamsker/Skills](https://github.com/JKamsker/Skills) marketplace): snapshot, propose named desktops as a map and a layout file, apply after approval, roll back on request.
-- Standalone self-contained `vd.exe` zips for win-x64 and win-arm64 on every release.
+- Standalone self-contained `vd.exe` zips for win-x64 and win-arm64 on every release, and a Scoop manifest: `scoop install https://github.com/JKamsker/VirtualDesktopCli/releases/latest/download/vd.json`.
+- **Shell completion for PowerShell.** `vd completion powershell | Out-String | Invoke-Expression` (in `$PROFILE`) completes commands, aliases and flags from vd's own command tree, plus desktop names, layout files, journal ids, `--app` and other values.
+- **`launch:` entries in layouts.** A desktop entry can start programs (`run:` with `args:` and `window:`) and open pages (`url:`, optionally `browser:`) when they are missing; `apply` waits for the window or tab (`timeout:`, default 20s) and moves it like any other rule. Plan and apply show the exact command, `--no-launch` skips them, `--dry-run` never starts anything, and rollback moves launched windows back but never closes a program.
+- **`vd layout watch FILE`** keeps a layout's window rules applied to new windows until Ctrl+C: each new window that matches a rule is moved once, and windows that were already open or that you moved are left alone (`--existing` places open ones once). Every move is journaled, so `vd layout rollback` undoes a session. `--install` starts it hidden at every sign-in from a `vd-layout-watch.cmd` in the Startup folder; `--status` and `--uninstall` manage it. `--json` streams JSON Lines.
 
 ### Changed
 

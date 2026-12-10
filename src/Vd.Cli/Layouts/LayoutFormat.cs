@@ -11,6 +11,7 @@ namespace Vd.Cli.Layouts;
 /// <param name="From">Old name, title or position.</param>
 /// <param name="To">New name, title or position.</param>
 /// <param name="Status">apply only: done, failed, or pending (not reached).</param>
+/// <param name="Command">app.launch only: exactly what is started.</param>
 public sealed record ChangeView(
     int Number,
     string Kind,
@@ -22,7 +23,8 @@ public sealed record ChangeView(
     string? From,
     string? To,
     int? Line,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Status = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Status = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Command = null);
 
 public sealed record NoteView(string Kind, string Message, int? Line)
 {
@@ -50,7 +52,8 @@ public static class LayoutFormat
         MoveTabsChange t => TabsView(number, t, status),
         MoveWindowChange w => new(number, w.Kind, $"move window {w.Window.HandleHex} {w.Window.ProcessName} '{WindowFormat.Truncate(w.Window.Title, 40)}' → {w.Desktop.Name}",
             w.Desktop.Name, w.Window.HandleHex, null, null, w.Window.DesktopName ?? w.Window.DesktopNumber?.ToString(), w.Desktop.Name, null, status),
-        _ => throw new InvalidOperationException($"Unknown change {change.Kind}."),
+        LaunchChange l => new(number, l.Kind, LaunchText(l), l.Desktop.Name, null, null, null, null, l.Desktop.Name, l.Launch.Line, status, l.Command.Display),
+        _ =>throw new InvalidOperationException($"Unknown change {change.Kind}."),
     };
 
     private static ChangeView TabsView(int number, MoveTabsChange change, string? status)
@@ -66,6 +69,15 @@ public static class LayoutFormat
             _ => ("new-window", $"move tabs {IdList(ids)} ({count}, {(change.OwnWindow ? "own" : "new")} window) → {change.Desktop.Name}"),
         };
         return new ChangeView(number, change.Kind, text, change.Desktop.Name, step.Window?.HandleHex, ids, mode, null, change.Desktop.Name, null, status);
+    }
+
+    /// <summary>The exact command, so whoever confirms an apply sees what it runs.</summary>
+    private static string LaunchText(LaunchChange change)
+    {
+        var wait = $"waits up to {change.Launch.Timeout.TotalSeconds:0}s for {(change.Launch.IsUrl ? "the tab" : $"'{change.Launch.Match}'")}";
+        return change.Command.ShellOpen
+            ? $"open {change.Command.Display} in the default browser → {change.Desktop.Name} ({wait})"
+            : $"launch {change.Command.Display} → {change.Desktop.Name} ({wait})";
     }
 
     private static string IdList(IReadOnlyList<string> ids) =>

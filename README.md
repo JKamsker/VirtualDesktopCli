@@ -10,6 +10,7 @@ Too many windows and tabs on one desktop? `vd` lets you sort them into named des
 - Move windows to another desktop, or pin them to all desktops. Pick them by app, title or handle.
 - Move browser tabs (Edge, Chrome, Brave, Firefox) and Windows Terminal tabs between desktops, and give Terminal tabs useful names.
 - Write down where everything belongs in a layout file, apply it in one step, and roll it back if you don't like the result.
+- Start the programs and pages a desktop needs (`launch:` in a layout file), and keep new windows on their desktop with `vd layout watch` (optionally at every sign-in).
 
 ```text
 > vd desktop list
@@ -47,6 +48,8 @@ Other ways to install, no .NET needed:
 - Standalone: download `vd-<version>-win-x64.zip` (or `win-arm64`) from the [releases page](https://github.com/JKamsker/VirtualDesktopCli/releases/latest), unzip it anywhere and run `vd.exe`.
 
 Then run `vd doctor` to check that your machine is supported.
+
+**Tab completion.** Add `vd completion powershell | Out-String | Invoke-Expression` to your `$PROFILE` to complete commands, flags, desktop names and layout files.
 
 ## Your first five minutes
 

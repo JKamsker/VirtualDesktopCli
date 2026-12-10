@@ -9,13 +9,14 @@ public sealed class LayoutHistoryCommand(ILayoutJournal journal, CliRuntime runt
 {
     /// <param name="RollbackLeft">Steps a rollback attempt could not undo yet (failed or blocked); 0 once rolled back or abandoned.</param>
     /// <param name="AbandonedAt">When 'layout rollback --abandon' gave up the steps that were left.</param>
-    public sealed record Item(string Id, DateTimeOffset Time, string File, int Planned, int Changes, int Failed, bool RolledBack, DateTimeOffset? RolledBackAt, int RollbackLeft, DateTimeOffset? AbandonedAt);
+    /// <param name="Source">null for 'layout apply', "watch" for a 'layout watch' session.</param>
+    public sealed record Item(string Id, DateTimeOffset Time, string File, int Planned, int Changes, int Failed, bool RolledBack, DateTimeOffset? RolledBackAt, int RollbackLeft, DateTimeOffset? AbandonedAt, string? Source);
 
     public override int Execute(CommandContext context, GlobalSettings settings, CancellationToken cancellationToken)
     {
         var items = journal.List()
             .Select(r => new Item(r.Id, r.Time, r.File, r.Planned, r.Done, r.Failed, r.RolledBackAt is not null, r.RolledBackAt,
-                r.Open ? r.RollbackFailed + r.RollbackBlocked : 0, r.AbandonedAt))
+                r.Open ? r.RollbackFailed + r.RollbackBlocked : 0, r.AbandonedAt, r.Source))
             .ToList();
 
         runtime.Emit(items, console =>
@@ -40,7 +41,7 @@ public sealed class LayoutHistoryCommand(ILayoutJournal journal, CliRuntime runt
                 table.AddRow(
                     Markup.Escape(item.Id),
                     item.Time.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
-                    Markup.Escape(Path.GetFileName(item.File)),
+                    Markup.Escape(Path.GetFileName(item.File)) + (item.Source == LayoutJournalRecord.WatchSource ? " [grey](watch)[/]" : string.Empty),
                     item.Changes == item.Planned ? item.Changes.ToString() : $"{item.Changes}/{item.Planned}",
                     item.Failed == 0 ? "[grey]0[/]" : $"[red]{item.Failed}[/]",
                     item.RolledBackAt is { } at ? $"yes, {at.ToLocalTime():yyyy-MM-dd HH:mm}"

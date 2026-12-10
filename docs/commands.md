@@ -31,13 +31,16 @@ vd
 │   ├── focus (go) <TAB>             switch to its desktop and bring it up
 │   └── close <TAB>                  DESTRUCTIVE  [-a|--all] [-y|--yes]   (browser tabs only)
 ├── layout (l)               Arrange desktops, windows and tabs from a layout file, and roll it back
-│   ├── plan <FILE>                  numbered changes; changes nothing
-│   ├── apply <FILE>                 journaled, asks first  [--dry-run] [-y|--yes] [--expect PLANID]
+│   ├── plan <FILE>                  numbered changes; changes nothing  [--no-launch]
+│   ├── apply <FILE>                 journaled, asks first  [--dry-run] [-y|--yes] [--expect PLANID] [--no-launch]
 │   ├── rollback [ID]                undo the latest (or given) apply  [--dry-run] [-y|--yes] [--force] [--abandon]
 │   ├── save <FILE>                  current state as a layout file  [--force]
-│   └── history                      past applies
+│   ├── history                      past applies and watch sessions
+│   └── watch [FILE]                 keep placing new windows until Ctrl+C  [--interval S] [--existing] [--create-desktops] [--dry-run]
+│                                    [--install | --uninstall | --status]
 ├── setup [BROWSER...]       Connect browsers for `vd tab`  [--remove] [--no-open] [--no-wait]
-└── doctor                   Check whether vd works with this Windows build (and which browsers are connected)
+├── doctor                   Check whether vd works with this Windows build (and which browsers are connected)
+└── completion <SHELL>       Print the tab-completion script (powershell)
 ```
 
 A few details the tree leaves out:
@@ -52,6 +55,34 @@ A few details the tree leaves out:
 - `setup` takes `edge`, `chrome`, `brave` or `firefox`; with none it connects every installed browser. See [tabs.md](tabs.md#setup).
 - The layout commands need vd 0.2.0 or newer. See [layouts.md](layouts.md).
 - `layout rollback --abandon` gives up on the steps of a journal that can't be undone. See [layouts.md](layouts.md#journal-and-rollback).
+- `layout apply --no-launch` applies a layout without starting the programs of its `launch:` entries. See [layouts.md](layouts.md#starting-programs-launch).
+- `layout watch` runs until Ctrl+C and moves each new window that matches a rule once. `--install` starts it at every sign-in. See [layouts.md](layouts.md#watch).
+
+## Shell completion
+
+`vd` completes commands, aliases, flags and many values in PowerShell (Windows PowerShell 5.1 and PowerShell 7) when you press Tab. To turn it on for every session, add this line to your profile (`notepad $PROFILE`):
+
+```powershell
+vd completion powershell | Out-String | Invoke-Expression
+```
+
+Try it in the current session by running the same line. Then, for example:
+
+```text
+vd d<Tab>                        → desktop
+vd desktop sw<Tab> M<Tab>        → vd desktop switch Mail
+vd layout apply wo<Tab>          → vd layout apply work.vd.yaml
+vd tab list --app <Tab>          → edge, chrome, firefox, brave, opera, vivaldi, terminal
+```
+
+What completes:
+
+- commands and their aliases (`vd d ls` works the same as `vd desktop list`), and each command's flags;
+- desktops (names, numbers and `current`, `next`, …) wherever a command takes a `DESKTOP`;
+- layout files (`*.vd.yaml`, `*.yaml`, `*.json`) and folders for `FILE`, and journal ids for `layout rollback`;
+- `--app`, `--output`, `--group-by`, the browsers of `vd setup`, and selector prefixes for `WINDOW` (`proc:` also completes the running process names) and `TAB`.
+
+The script calls `vd __complete` on every Tab; it reads vd's own command tree, so it never goes out of date. Only desktop names and process names ask Windows; everything else answers without touching the shell. `vd completion powershell` only prints the script; it changes nothing on your machine.
 
 ## Selectors
 
@@ -116,7 +147,7 @@ All flags come **after** the command: `vd desktop list --json`, not `vd --json d
 | `-q`, `--quiet` | all | No status chatter, no prompts. Mutations succeed silently |
 | `--verbose` | all | Diagnostic detail on stderr |
 | `--no-color` | all | Plain output. `NO_COLOR` is honored too |
-| `--dry-run` | every command that changes desktops, windows or tabs, and `setup` (also `tab focus`) | Print the plan and exit. Changes nothing, never prompts |
+| `--dry-run` | every command that changes desktops, windows or tabs, and `setup` (also `tab focus`) | Print the plan and exit. Changes nothing, never prompts, never starts a program. `layout watch --dry-run` keeps watching and only logs what it would move |
 | `-y`, `--yes` | `desktop remove`, `tab close`, `layout apply`, `layout rollback` | Confirm without prompting |
 | `-h`, `--help` / `-v`, `--version` | all / root | Print to stdout, exit 0 |
 

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Spectre.Console.Cli;
 using Vd.Cli.Common;
+using Vd.Cli.Completion;
 using Vd.Cli.Desktops;
 using Vd.Cli.Doctor;
 using Vd.Cli.Layouts;
@@ -36,6 +37,8 @@ public static class Program
         services.AddSingleton<ISetupEnvironment, SystemSetupEnvironment>();
         services.AddSingleton<IWindowHints>(_ => new FileWindowHints());
         services.AddSingleton<ILayoutJournal>(_ => new FileLayoutJournal());
+        services.AddSingleton<IAppLauncher, SystemAppLauncher>();
+        services.AddSingleton<IWatchAutostart, SystemWatchAutostart>();
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config =>
@@ -91,7 +94,9 @@ public static class Program
         services.AddSingleton<ConfirmationGuard>();
         services.AddSingleton(runtime.Log);
         services.AddSingleton(new SystemBoot());
+        services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton(new LayoutLock());
+        services.AddSingleton(new LayoutWatchLock());
         services.AddSingleton<WindowPinning>();
         services.AddSingleton<TabCatalog>();
         services.AddSingleton<TabMover>();
@@ -99,6 +104,7 @@ public static class Program
         services.AddSingleton<LayoutPlanner>();
         services.AddSingleton<LayoutExecutor>();
         services.AddSingleton<LayoutUndo>();
+        services.AddSingleton<LayoutWatcher>();
     }
 
     public static void Configure(IConfigurator config, CliRuntime runtime)
@@ -262,6 +268,14 @@ public static class Program
             layout.AddCommand<LayoutHistoryCommand>("history").WithData("layout history")
                 .WithDescription("List past layout applies and whether they were rolled back")
                 .WithExample("layout", "history");
+
+            layout.AddCommand<LayoutWatchCommand>("watch").WithData("layout watch")
+                .WithDescription("Keep placing new windows by a layout's window rules until Ctrl+C; --install runs it at every sign-in")
+                .WithExample("layout", "watch", "work.vd.yaml")
+                .WithExample("layout", "watch", "work.vd.yaml", "--existing", "--dry-run")
+                .WithExample("layout", "watch", "work.vd.yaml", "--interval", "5", "--create-desktops", "--json")
+                .WithExample("layout", "watch", "work.vd.yaml", "--install")
+                .WithExample("layout", "watch", "--status");
         }).WithAlias("l");
 
         config.AddCommand<SetupCommand>("setup").WithData("setup")
@@ -273,5 +287,12 @@ public static class Program
         config.AddCommand<DoctorCommand>("doctor").WithData("doctor")
             .WithDescription("Check whether vd works with this Windows build")
             .WithExample("doctor");
+
+        config.AddCommand<CompletionCommand>("completion").WithData("completion")
+            .WithDescription("Print the tab-completion script for PowerShell; load it from your $PROFILE")
+            .WithExample("completion", "powershell");
+
+        config.AddCommand<CompleteCommand>("__complete").WithData("__complete").IsHidden()
+            .WithDescription("Completion candidates for a command line (used by the completion script)");
     }
 }

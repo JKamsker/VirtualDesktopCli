@@ -321,6 +321,36 @@ public sealed class WindowsVersionTests : IDisposable
     }
 
     [Fact]
+    public void Watching_and_launching_wait_for_the_opt_in_on_a_build_newer_than_vd_knows()
+    {
+        var cli = Cli(ShellVariants.I, ShellVariants.NewestKnownBuild + 100);
+        var layout = Path.Combine(Path.GetTempPath(), "vd-tests", $"guard-{Guid.NewGuid():N}.vd.yaml");
+        Directory.CreateDirectory(Path.GetDirectoryName(layout)!);
+        File.WriteAllText(layout, "desktops:\n  - name: Mail\n    launch:\n      - run: notepad\n        window: proc:notepad\n");
+        Environment.SetEnvironmentVariable(ShellVariants.AllowUnknownBuildVariable, null);
+        try
+        {
+            var watch = cli.Run("layout", "watch", layout, "--json");
+            Assert.Equal(ExitCodes.Conflict, watch.ExitCode);
+            Assert.Equal("unsupported", watch.Json().GetProperty("error").GetProperty("kind").GetString());
+            Assert.Equal(ExitCodes.Conflict, cli.Run("layout", "apply", layout, "--yes").ExitCode);
+            Assert.Empty(cli.Launcher.Started);
+            Assert.Empty(cli.Clock.Waits);
+
+            // Looking, installing and checking change no desktop, so they need no opt-in.
+            cli.Clock.OnWait = _ => false;
+            Assert.Equal(0, cli.Run("layout", "watch", layout, "--dry-run").ExitCode);
+            Assert.Equal(0, cli.Run("layout", "watch", layout, "--install").ExitCode);
+            Assert.Equal(0, cli.Run("layout", "watch", "--status").ExitCode);
+            Assert.Empty(cli.Shell.Calls);
+        }
+        finally
+        {
+            File.Delete(layout);
+        }
+    }
+
+    [Fact]
     public void Doctor_shows_the_prediction_on_the_build_row_and_the_connection_on_the_shell_row()
     {
         var cli = Cli(ShellVariants.C, 17763);

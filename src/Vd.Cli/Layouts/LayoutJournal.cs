@@ -32,6 +32,11 @@ public sealed class LayoutJournalRecord
     public int Planned { get; set; }
     public List<LayoutJournalStep> Steps { get; set; } = [];
 
+    /// <summary>What recorded it: null for <c>layout apply</c>, <see cref="WatchSource"/> for a <c>layout watch</c> session.</summary>
+    public string? Source { get; set; }
+
+    public const string WatchSource = "watch";
+
     /// <summary>When Windows started before this apply. Handles, process ids and tab ids only mean the same thing within one boot.</summary>
     public DateTimeOffset? BootTime { get; set; }
 
@@ -128,6 +133,12 @@ public sealed class LayoutJournalStep
 
     /// <summary>tab.move: the browser's id of the window the tabs went into; rollback only takes back tabs still there.</summary>
     public int? ToWindowId { get; set; }
+
+    /// <summary>app.launch: the exact command, as plan and apply showed it.</summary>
+    public string? Command { get; set; }
+
+    /// <summary>app.launch: the program was started. Rollback leaves it running; it only moves its window back.</summary>
+    public bool? Launched { get; set; }
 
     /// <summary>
     /// tab.move: the process id of the browser's vd host. It lives as long as the browser session, so another one

@@ -95,6 +95,21 @@ public static class WindowSelector
             : throw CliException.NotFound($"No window matches '{token}'.", "Run 'vd window list' to see windows and handles.");
     }
 
+    /// <summary>
+    /// Whether a window from a list matches, without asking the shell again: for loops that read the windows once and
+    /// test many rules. <c>active</c> never matches here (it is a moment, not a window).
+    /// </summary>
+    public static bool Matches(WindowQuery query, WindowInfo window) => query.Kind switch
+    {
+        WindowQueryKind.Active => false,
+        WindowQueryKind.Handle => window.Handle == query.Handle,
+        WindowQueryKind.ProcessId => window.ProcessId == query.ProcessId,
+        WindowQueryKind.ProcessName => window.ProcessName.Equals(query.Value, StringComparison.OrdinalIgnoreCase),
+        WindowQueryKind.ProcessTitle => window.ProcessName.Equals(query.Process, StringComparison.OrdinalIgnoreCase)
+            && window.Title.Contains(query.Value, StringComparison.OrdinalIgnoreCase),
+        _ => window.Title.Contains(query.Value, StringComparison.OrdinalIgnoreCase),
+    };
+
     /// <summary>Resolve and require exactly one match unless <paramref name="allowMany"/>.</summary>
     public static IReadOnlyList<WindowInfo> ResolveTargets(string token, IVirtualDesktopShell shell, bool allowMany)
     {

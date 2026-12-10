@@ -49,6 +49,7 @@ All flags come **after** the command (`vd desktop list --json`). An unknown flag
 - In JSON mode, warnings go to `meta.warnings` instead of stderr.
 - Mutating commands return `data.action` (for example `desktop.remove`) and `data.dryRun`, plus details specific to the action.
 - Within v1, fields are only ever added.
+- Two commands print something else on stdout: `vd layout watch --json` streams one JSON object per event (JSON Lines, see [layouts.md](layouts.md#watch)), and `vd completion powershell` prints the script itself (with `--json`, the script is `data.script`).
 
 ## Prompts and non-interactive use
 

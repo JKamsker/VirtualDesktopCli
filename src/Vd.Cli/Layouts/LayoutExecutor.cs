@@ -2,6 +2,7 @@ using Vd.Cli.Common;
 using Vd.Cli.Shell;
 using Vd.Cli.Tabs;
 using Vd.Cli.Tabs.Terminal;
+using Vd.Cli.Windows;
 
 namespace Vd.Cli.Layouts;
 
@@ -14,10 +15,16 @@ public sealed class LayoutExecutor(
     IVirtualDesktopShell shell,
     ITerminalTabs terminal,
     TabMover mover,
+    TabCatalog catalog,
+    IAppLauncher launcher,
+    IClock clock,
     ILayoutJournal journal,
     SystemBoot boot,
     CliRuntime runtime)
 {
+    /// <summary>How often apply looks for a launched program's window or page.</summary>
+    public static readonly TimeSpan LaunchPoll = TimeSpan.FromMilliseconds(250);
+
     public sealed record Outcome(LayoutJournalRecord Journal, IReadOnlyList<ChangeView> Changes, IReadOnlyList<(ChangeView Change, CliException Error)> Failed);
 
     public Outcome Apply(LayoutPlan plan)
@@ -44,7 +51,7 @@ public sealed class LayoutExecutor(
                 record.Steps.Add(step);
                 try
                 {
-                    var change = Prepare(plan.Changes[i], step, created);
+                    var change = Prepare(plan.Changes[i], step, created, record);
 
                     // Recorded before it happens: an interrupted run can still be rolled back.
                     journal.Save(record);
@@ -73,7 +80,7 @@ public sealed class LayoutExecutor(
     }
 
     /// <summary>Fills the journal step from the live state and returns the change itself.</summary>
-    private Action Prepare(LayoutChange change, LayoutJournalStep step, Dictionary<PlannedDesktop, Guid> created)
+    private Action Prepare(LayoutChange change, LayoutJournalStep step, Dictionary<PlannedDesktop, Guid> created, LayoutJournalRecord record)
     {
         switch (change)
         {
@@ -134,42 +141,16 @@ public sealed class LayoutExecutor(
             case MoveTabsChange t:
             {
                 var desktop = Desktop(t.Desktop, created);
-                var tabStep = t.Step;
-                step.App = tabStep.App;
+                RecordTabs(step, t.Step, desktop.Id);
+                return () => MoveTabs(step, t.Step, desktop);
+            }
+
+            case LaunchChange l:
+            {
+                var desktop = Desktop(l.Desktop, created);
+                step.Command = l.Command.Display;
                 step.ToDesktopId = desktop.Id;
-                step.Mode = tabStep.Kind.ToString();
-                step.Session = tabStep.Tabs.Select(tab => tab.Connection?.Info.HostProcessId).FirstOrDefault(pid => pid is not null);
-
-                var desktopOf = tabStep.Tabs.Select(tab => tab.Window?.Handle).OfType<nint>().Distinct()
-                    .ToDictionary(h => h, h => shell.DescribeWindow(h)?.DesktopId);
-                step.Tabs = tabStep.Tabs.Where(tab => tab.TabId is not null && tab.BrowserWindowId is not null)
-                    .Select(tab => new LayoutJournalTab(tab.TabId!.Value, tab.BrowserWindowId!.Value, tab.Index,
-                        tab.Window is { } w ? desktopOf[w.Handle] : null, tab.Title, tab.Url))
-                    .ToList();
-
-                if (tabStep.Kind == TabMoveKind.WholeWindow)
-                {
-                    var window = Live(tabStep.Window!.Handle);
-                    step.Window = window.Handle;
-                    step.Process = window.ProcessName;
-                    step.ProcessId = window.ProcessId;
-                    step.Title = window.Title;
-                    step.FromDesktopId = window.DesktopId;
-                }
-
-                return () =>
-                {
-                    // Recorded even when finding the new window fails afterwards: the tabs did move into it.
-                    int? target = null;
-                    try
-                    {
-                        mover.Execute(tabStep, desktop, out target);
-                    }
-                    finally
-                    {
-                        step.ToWindowId = target;
-                    }
-                };
+                return () => Launch(l, desktop, step, record);
             }
 
             case MoveWindowChange w:
@@ -188,6 +169,156 @@ public sealed class LayoutExecutor(
             default:
                 throw new InvalidOperationException($"Unknown change {change.Kind}.");
         }
+    }
+
+    /// <summary>What it takes to undo a tab move: where every tab was, and the window for a whole-window move.</summary>
+    private void RecordTabs(LayoutJournalStep step, TabMoveStep tabStep, Guid desktopId)
+    {
+        step.App = tabStep.App;
+        step.ToDesktopId = desktopId;
+        step.Mode = tabStep.Kind.ToString();
+        step.Session = tabStep.Tabs.Select(tab => tab.Connection?.Info.HostProcessId).FirstOrDefault(pid => pid is not null);
+
+        var desktopOf = tabStep.Tabs.Select(tab => tab.Window?.Handle).OfType<nint>().Distinct()
+            .ToDictionary(h => h, h => shell.DescribeWindow(h)?.DesktopId);
+        step.Tabs = tabStep.Tabs.Where(tab => tab.TabId is not null && tab.BrowserWindowId is not null)
+            .Select(tab => new LayoutJournalTab(tab.TabId!.Value, tab.BrowserWindowId!.Value, tab.Index,
+                tab.Window is { } w ? desktopOf[w.Handle] : null, tab.Title, tab.Url))
+            .ToList();
+
+        if (tabStep.Kind == TabMoveKind.WholeWindow)
+            RecordWindow(step, Live(tabStep.Window!.Handle));
+    }
+
+    private static void RecordWindow(LayoutJournalStep step, WindowInfo window)
+    {
+        step.Window = window.Handle;
+        step.Process = window.ProcessName;
+        step.ProcessId = window.ProcessId;
+        step.Title = window.Title;
+        step.FromDesktopId = window.DesktopId;
+    }
+
+    private void MoveTabs(LayoutJournalStep step, TabMoveStep tabStep, DesktopInfo desktop)
+    {
+        // Recorded even when finding the new window fails afterwards: the tabs did move into it.
+        int? target = null;
+        try
+        {
+            mover.Execute(tabStep, desktop, out target);
+        }
+        finally
+        {
+            step.ToWindowId = target;
+        }
+    }
+
+    /// <summary>
+    /// Starts the program or page, records that it runs (rollback leaves it running), then waits for what the entry
+    /// recognizes it by and moves that the way any other window or tab moves. Running out of time fails the change,
+    /// not the apply.
+    /// </summary>
+    private void Launch(LaunchChange change, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record)
+    {
+        var entry = change.Launch;
+        var browser = change.Command.Browser;
+        var windowsBefore = shell.GetWindows().Select(w => w.Handle).ToHashSet();
+        var tabsBefore = entry.IsUrl ? Pages(browser).Tabs.Select(t => t.Id).ToHashSet() : [];
+
+        runtime.Trace($"launch: {change.Command.Display}");
+        launcher.Start(change.Command);
+        step.Launched = true;
+        journal.Save(record);
+
+        var deadline = clock.Now + entry.Timeout;
+        while (!(entry.IsUrl ? PlacePage(entry, browser, desktop, step, record, windowsBefore, tabsBefore) : PlaceWindow(entry, desktop, step, record, windowsBefore)))
+        {
+            if (clock.Now >= deadline || !clock.Wait(LaunchPoll, CancellationToken.None))
+            {
+                throw CliException.Conflict(
+                    $"Started {change.Command.Display}, but nothing matching '{entry.Match}' showed up within {entry.Timeout.TotalSeconds:0}s, so nothing was moved. It keeps running.",
+                    $"If it starts slowly, raise 'timeout:' (line {entry.Line}). Otherwise check what it opens with 'vd {(entry.IsUrl ? "tab" : "window")} list' and fix '{(entry.IsUrl ? "tab" : "window")}:'.");
+            }
+        }
+    }
+
+    private bool PlaceWindow(LayoutLaunch entry, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, HashSet<nint> before)
+    {
+        var query = WindowSelector.Parse(entry.Match);
+        var window = shell.GetWindows()
+            .Where(w => WindowSelector.Matches(query, w))
+            .OrderBy(w => before.Contains(w.Handle))
+            .FirstOrDefault();
+        if (window is null)
+            return false;
+
+        MoveLaunched(window, desktop, step, record);
+        return true;
+    }
+
+    private bool PlacePage(LayoutLaunch entry, string? browser, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record, HashSet<nint> windowsBefore, HashSet<string> tabsBefore)
+    {
+        var snapshot = Pages(browser);
+        TabInfo? tab = null;
+        try
+        {
+            tab = TabSelector.Resolve(entry.Match, snapshot, 0)
+                .Where(t => !t.IsTerminal && t.Window is not null)
+                .OrderBy(t => tabsBefore.Contains(t.Id))
+                .FirstOrDefault();
+        }
+        catch (CliException ex) when (ex.Kind == "not_found")
+        {
+        }
+
+        if (tab is not null)
+        {
+            var steps = TabMovePlanner.Plan([tab], snapshot, desktop, newWindow: false).Steps;
+            if (steps.Count == 0)
+            {
+                // On the desktop already (or pinned): nothing to move, but rollback should know the window.
+                RecordWindow(step, tab.Window!);
+                return true;
+            }
+
+            RecordTabs(step, steps[0], desktop.Id);
+            journal.Save(record);
+            MoveTabs(step, steps[0], desktop);
+            return true;
+        }
+
+        // A browser vd cannot see into (no extension, or it is still starting): the one new window it opened is the page.
+        if (browser is not null && snapshot.Browsers.All(s => s.Connection.Info.Browser != browser))
+        {
+            var process = TabApps.ProcessName(browser);
+            var fresh = shell.GetWindows()
+                .Where(w => !windowsBefore.Contains(w.Handle) && w.ProcessName.Equals(process, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (fresh.Count == 1)
+            {
+                MoveLaunched(fresh[0], desktop, step, record);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Browser tabs only: Terminal tabs never hold a page.</summary>
+    private TabSnapshot Pages(string? browser)
+    {
+        var snapshot = catalog.Load(browser);
+        return browser is null ? snapshot with { Tabs = snapshot.Tabs.Where(t => !t.IsTerminal).ToList() } : snapshot;
+    }
+
+    private void MoveLaunched(WindowInfo window, DesktopInfo desktop, LayoutJournalStep step, LayoutJournalRecord record)
+    {
+        RecordWindow(step, window);
+        if (window.IsOnAllDesktops || window.DesktopId == desktop.Id)
+            return;
+
+        journal.Save(record);
+        shell.MoveWindow(window.Handle, desktop.Id);
     }
 
     private WindowInfo Live(nint handle) =>

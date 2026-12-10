@@ -26,6 +26,7 @@ internal sealed class CliHarness
         Bridge = new FakeTabBridge(Shell);
         Terminal.Calls.Timeline = Shell.Calls.Timeline;
         Journal = new FakeLayoutJournal(Shell.Calls.Timeline);
+        Launcher = new FakeLauncher(Shell.Calls.Timeline);
     }
 
     public FakeShell Shell { get; } = new();
@@ -39,6 +40,16 @@ internal sealed class CliHarness
     public FakeWindowHints Hints { get; } = new();
 
     public FakeLayoutJournal Journal { get; }
+
+    public FakeLauncher Launcher { get; }
+
+    /// <summary>Waits of apply (launches) and watch advance this clock instantly; nothing sleeps.</summary>
+    public FakeClock Clock { get; } = new();
+
+    public FakeWatchAutostart Autostart { get; } = new();
+
+    /// <summary>Its own mutex, like <see cref="Lock"/>.</summary>
+    public LayoutWatchLock WatchLock { get; } = new($@"Local\vd-watch-test-{Guid.NewGuid():N}");
 
     /// <summary>When Windows "started"; set it after an apply to simulate a restart.</summary>
     public SystemBoot Boot { get; } = new();
@@ -83,6 +94,10 @@ internal sealed class CliHarness
         services.AddSingleton<ILayoutJournal>(Journal);
         services.AddSingleton(Boot);
         services.AddSingleton(Lock);
+        services.AddSingleton<IAppLauncher>(Launcher);
+        services.AddSingleton<IClock>(Clock);
+        services.AddSingleton<IWatchAutostart>(Autostart);
+        services.AddSingleton(WatchLock);
 
         var app = new CommandApp(new TypeRegistrar(services));
         app.Configure(config =>

@@ -1,6 +1,6 @@
 # Layouts
 
-A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save` and `history` commands. For the basics, see the [README](../README.md). The layout commands need vd 0.2.0 or newer.
+A layout file says where things belong; `vd` works out the moves. You can preview the changes, apply them in one step, and roll them back if you don't like the result. This page covers the file format, how `vd` turns it into changes, and the `plan`, `apply`, `rollback`, `save`, `history` and `watch` commands. For the basics, see the [README](../README.md). The layout commands need vd 0.2.0 or newer.
 
 The quickest way to get a valid file is to save what you have now and edit it:
 
@@ -29,6 +29,10 @@ desktops:                       # listed order = target order (only enforced wit
       - match: url:github.com/northwind/orion-billing
         window: own             # these tabs get a browser window of their own
       - domain:claude.ai        # short for { match: domain:claude.ai, window: any }
+    launch:                     # start these when they are missing (see "Starting programs" below)
+      - run: code
+        args: ['C:\src\orion-billing']
+        window: proc:code&title:orion-billing
 terminal:                       # Windows Terminal tab titles
   - tab: terminal:0x1A2B:1
     title: devtools claude
@@ -50,6 +54,8 @@ vd layout rollback                       # undo the latest apply (shows the step
 vd layout rollback 20261210-101500 --abandon   # give up on the steps that can't be undone; changes nothing
 vd layout history                        # past applies: id, time, file, changes, failed, rolled back
 vd layout save today.vd.yaml             # the current state as a layout file (--force to overwrite)
+vd layout apply work.vd.yaml --no-launch # everything but the programs of 'launch:' entries
+vd layout watch work.vd.yaml             # keep placing new windows by the rules, until Ctrl+C
 ```
 
 A plan looks like this:
@@ -83,6 +89,38 @@ Only one `apply` or `rollback` runs at a time. A second one fails right away (ex
 - A layout never removes a desktop. Use `vd desktop remove` for that.
 - Mistakes in the file (unknown keys, wrong types, bad selectors, YAML syntax) are usage errors (exit 2) that give the line. That includes empty selectors like `title:` or `domain:`, which would otherwise match everything.
 
+## Starting programs (`launch:`)
+
+A desktop entry can list programs and pages to start when they are missing. `apply` starts each one, waits for its window or tab, and moves it to the entry's desktop the way any other rule moves things.
+
+```yaml
+desktops:
+  - name: Orion
+    launch:
+      - run: code                              # a program: a name on PATH (or in App Paths), a full path,
+        args: ['C:\src\orion-billing']         #   or a path relative to the layout file; args are passed one by one
+        window: proc:code&title:orion-billing  # how to recognize its window (required)
+        timeout: 30                            # seconds to wait for it (default 20, 1 to 300)
+      - url: https://example.com/board         # a page: opens in a new window of the default browser
+        browser: edge                          # or edge, chrome, firefox, brave, opera, vivaldi
+        tab: domain:example.com                # how to recognize its tab (default url:<the URL>)
+```
+
+- **Only what is missing starts.** If a window matches `window:` (or a tab matches `tab:`), nothing is started and the plan says so in a note. That window or tab is still placed on the entry's desktop: the `window:` of a launch entry counts as a window rule of its desktop, the `tab:` as a tab rule.
+- **The plan shows the exact command**, with the program's full path and quoted arguments, e.g. `launch "C:\Tools\VS Code\bin\code.cmd" C:\src\orion-billing → Orion (waits up to 30s for 'proc:code&title:orion-billing')`. In JSON it is `data.changes[].command`. A program vd cannot find, or a browser that is not installed, is a note instead of a change.
+- **Pages** open in a new window of their browser (`--new-window`), so they appear on the current desktop and move from there. When vd does not know the default browser, Windows opens the URL. If a browser runs without the vd extension, vd cannot see whether the page is open already, so it opens nothing and says to run `vd setup`.
+- **Launches come last**, after every other change. A window that does not show up within `timeout:` fails that change (the program keeps running); the rest of the apply is not affected.
+- In YAML, write Windows paths in single quotes (`'C:\src\x'`) or double the backslashes (`"C:\\src\\x"`): inside double quotes, `\t` and `\n` are a tab and a new line.
+- `run:` entries need a `window:` that names a program, not a moment: `proc:NAME`, `title:TEXT` or `proc:NAME&title:TEXT`. `active`, handles and `pid:` are errors, because vd could never tell whether the program runs already. Mistakes give the line, like every other error in the file.
+
+**A layout file can run programs.** Only apply files you trust, the same way you would treat a script:
+
+- `vd layout plan` and `apply` list every command before anything runs, and `apply` in a terminal asks first (*"Apply 3 changes? 1 of them starts a program."*).
+- `apply --yes` (and JSON mode) still prints the commands it starts, as a warning on stderr or in `meta.warnings`.
+- `--dry-run` never starts anything. `--no-launch` applies the rest of the layout and lists the programs as notes.
+- `layout watch` never starts programs, and `layout save` never writes `launch:` entries (its header points here).
+- `rollback` moves a launched window back to where it appeared, but **never closes a program**; its output says so (`leave … running`).
+
 ## Apply
 
 `apply` makes the changes in this order:
@@ -90,7 +128,8 @@ Only one `apply` or `rollback` runs at a time. A second one fails right away (ex
 1. desktops (create, rename, reorder),
 2. Terminal titles (before their windows can leave the current desktop),
 3. tabs,
-4. windows.
+4. windows,
+5. programs and pages of `launch:` entries.
 
 You stay on the desktop you were looking at. A Terminal tab is renamed only if the tab at its position still has the title the plan saw.
 
@@ -128,11 +167,61 @@ In a terminal, `rollback` lists what it would undo before it asks.
 - Windows become `proc:NAME` when all of an app's windows share a desktop. Processes that host other apps' windows (`ApplicationFrameHost` for every Store app, `dllhost`, `rundll32`, `java`/`javaw`, `python`/`pythonw`, `node`, `electron`, `mmc`, `conhost`…) never get a bare `proc:` rule, since it would catch whatever they host next. Otherwise, and for those, they become a title rule scoped to the app, like `proc:explorer&title:Cloud`, with spinner glyphs (`✳`, `⠋`…) and app suffixes (` - Visual Studio Code`, ` – File Explorer`) stripped. Because of the `proc:` part, a saved Explorer folder title can't catch a browser or Terminal window whose tab title has the same word.
 - Browser tabs become `url=<exact URL>`, or `url:` without the query string when that still matches only that tab. New-tab pages are left out, and their windows get no window rule.
 - Handles and tab ids are never written. A window or tab with nothing lasting to go by is left out and listed in the file's header and in a note of the output. `data.unsaved` in the JSON output is how many were left out (a number, not a list). That includes Terminal windows and unconnected browser windows, which are titled after their selected tab.
-- Pinned windows and Terminal titles are not saved.
+- Pinned windows and Terminal titles are not saved, and neither are `launch:` entries: a saved file never starts a program. Its header says where to add them.
 - `options.order: true` is written only when this Windows can reorder desktops (see [windows-versions.md](windows-versions.md#what-works-where)), so a saved file applies on the machine that saved it.
 - Before writing, `save` reads the file back and checks that planning it right away changes nothing. It never writes a file it can't read.
 - It refuses to overwrite an existing file unless you pass `--force`.
 
 ## History
 
-`vd layout history` lists past applies: id, time, file, number of changes, failed changes, and whether (and how far) each was rolled back or abandoned. Pass an id from this list to `vd layout rollback`.
+`vd layout history` lists past applies and watch sessions (marked `(watch)`): id, time, file, number of changes, failed changes, and whether (and how far) each was rolled back or abandoned. Pass an id from this list to `vd layout rollback`.
+
+## Watch
+
+`vd layout watch FILE` keeps a layout's window rules working for windows that open later, until you press Ctrl+C. It is for rules like "the team chat always goes to Comms":
+
+```yaml
+# comms.vd.yaml
+desktops:
+  - name: Comms
+    windows:
+      - proc:ms-teams
+      - proc:olk
+  - name: Orion
+    windows:
+      - proc:code&title:orion-billing
+```
+
+```text
+> vd layout watch comms.vd.yaml
+10:15:00 Watching comms.vd.yaml every 2s for new windows. Ctrl+C stops.
+10:21:42 moved 0x2B3C4D ms-teams 'Chat | Microsoft Teams' → Comms (rule 'proc:ms-teams', line 5)
+10:40:03 Stopped watching comms.vd.yaml: moved 1 window. Undo with 'vd layout rollback 20261210-101500'.
+```
+
+It never fights you:
+
+- **New windows only.** Windows that are open when it starts are left alone; `--existing` places those too, once each.
+- **Once per window.** A window is moved the first time it matches a rule, if that happens within a minute of it appearing (titles often change while an app starts) and it is still on the desktop where it appeared. A window you moved yourself, or one vd placed already, is never touched again.
+- Pinned windows, windows that match rules of two desktops, and `active` rules are left alone (with a note).
+- **Missing desktops** are only noted. `--create-desktops` creates one the first time a window needs it.
+- **Only window rules** are watched, including the `window:` of `launch:` entries. Tab rules, Terminal titles, `options.others` and `options.order` are left to `vd layout apply`, and watch never starts programs. Each is listed as a note when the watch starts.
+- It looks at the windows every `--interval` seconds (default 2, 0.5 to 60). Between two looks it sleeps; it does not poll in a tight loop. An edited layout file takes effect on the next look; one with a mistake keeps the old rules and says why.
+- While a `layout apply` or `rollback` runs, the watch waits for it before it moves anything.
+- Only one watch runs per Windows session; a second one fails (exit 6).
+
+Every move is journaled, like an apply. `vd layout history` marks the session with `(watch)`, and `vd layout rollback <ID>` undoes it (if the session is still running, its next move starts a new journal). `--dry-run` watches and logs `would move …` lines without moving or journaling anything.
+
+Output: one line per event (`moved`, `created desktop`, notes and failures on stderr). With `--json`, every event is one JSON object per line (JSON Lines), for example `{"event":"window.move","time":"…","text":"…","window":"0x2B3C4D","process":"ms-teams","desktop":"Comms","rule":"proc:ms-teams","line":5,"journal":"20261210-101500",…}`; the last line is the `stopped` event with `moved` and `failed`. Errors before the watch starts (a broken file, a second watch) are the usual JSON envelope.
+
+### Start it at sign-in
+
+```text
+vd layout watch comms.vd.yaml --install      # add the autostart (keeps --interval, --existing, --create-desktops)
+vd layout watch --status                     # installed? what does it run? is a watch running now?
+vd layout watch --uninstall                  # remove it
+```
+
+`--install` checks the file, then writes `vd-layout-watch.cmd` to your Startup folder (`shell:startup`, `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`). It is a plain text file: Task Manager lists it under Startup apps, and deleting it is all `--uninstall` does. At sign-in it runs `vd layout watch <full path of the file> --background`, which starts the watch as a hidden process (no window; a console may flash for a moment) and exits. There is one autostart per user; installing again replaces it. Nothing starts right away: run `vd layout watch FILE` to start watching now. `--uninstall` does not stop a watch that is running; sign out or end `vd.exe` in Task Manager.
+
+The hidden watch writes no log. To see what it would do, run the same file in a terminal with `--dry-run`.

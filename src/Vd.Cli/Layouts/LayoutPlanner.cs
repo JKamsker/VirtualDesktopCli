@@ -18,11 +18,12 @@ namespace Vd.Cli.Layouts;
 /// leave its desktop, and tabs already sitting in a window that moves with them stay put.</item>
 /// </list>
 /// </summary>
-public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal)
+public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog catalog, ITerminalTabs terminal, IAppLauncher launcher)
 {
     private const string ConflictHint = "Make the rules more specific (title:, url:, an id or a handle) so each item matches the rules of one desktop.";
 
-    public LayoutPlan Plan(LayoutFile file)
+    /// <param name="launch">False (--no-launch): programs and pages of 'launch:' entries are noted, not started.</param>
+    public LayoutPlan Plan(LayoutFile file, bool launch = true)
     {
         var desktops = shell.GetDesktops();
         var current = desktops.FirstOrDefault(d => d.IsCurrent)
@@ -74,6 +75,8 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
                 context.Changes.Add(new MoveWindowChange(claim.Window, claim.Desktop, $"'{claim.Rule.Match}' (line {claim.Rule.Line})"));
         }
 
+        PlanLaunches(file, planned, foreground, launch, context);
+
         if (others is not null)
             SweepOthers(others, file.Options, windowClaims, tabPlan, foreground, context);
 
@@ -108,6 +111,7 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
             MoveDesktopChange => 2,
             RenameTerminalChange => 3,
             MoveTabsChange m => 4 + (int)m.Step.Kind,
+            LaunchChange => 11,
             _ => 10,
         })
         .ThenBy(c => c.index)
@@ -265,6 +269,99 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         }
     }
 
+    /// <summary>
+    /// <c>launch:</c> entries whose window or tab is missing become changes that start them. One that is there
+    /// already is placed by its own rule (see <see cref="LayoutDesktop.AllWindowRules"/>) and only noted here.
+    /// </summary>
+    private void PlanLaunches(LayoutFile file, List<PlannedDesktop> planned, nint foreground, bool launch, Context context)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(file.Path)) ?? Environment.CurrentDirectory;
+        foreach (var desktop in planned)
+        {
+            foreach (var entry in desktop.Entry!.Launch)
+            {
+                if ((entry.IsUrl ? PageSkip(entry, foreground, context) : ProgramSkip(entry)) is { } reason)
+                {
+                    context.Notes.Add(new LayoutNote("launch", $"'{entry.Label}' is not started: {reason}", entry.Line));
+                    continue;
+                }
+
+                var command = entry.IsUrl ? PageCommand(entry, context) : ProgramCommand(entry, folder, context);
+                if (command is null)
+                    continue;
+
+                if (!launch)
+                {
+                    context.Notes.Add(new LayoutNote("launch", $"Not started (--no-launch): {command.Display}", entry.Line));
+                    continue;
+                }
+
+                context.Changes.Add(new LaunchChange(entry, desktop, command));
+            }
+        }
+    }
+
+    private string? ProgramSkip(LayoutLaunch entry)
+    {
+        IReadOnlyList<WindowInfo> running;
+        try
+        {
+            running = WindowSelector.Resolve(entry.Match, shell);
+        }
+        catch (CliException ex) when (ex.Kind == "not_found")
+        {
+            return null;
+        }
+
+        return $"{Describe(running[0])}{(running.Count > 1 ? $" (and {running.Count - 1} more)" : string.Empty)} matches '{entry.Match}', so it runs already.";
+    }
+
+    private string? PageSkip(LayoutLaunch entry, nint foreground, Context context)
+    {
+        try
+        {
+            var open = TabSelector.Resolve(entry.Match, context.Snapshot, foreground);
+            return $"tab {open[0].Id} '{WindowFormat.Truncate(open[0].Title, 40)}' matches '{entry.Match}', so it is open already.";
+        }
+        catch (CliException ex) when (ex.Kind == "not_found")
+        {
+        }
+
+        // A browser without the extension hides its tabs: the page may well be open, and opening it on every apply
+        // would pile up copies.
+        var browser = entry.Browser ?? launcher.DefaultBrowser();
+        var hidden = browser is null ? context.Snapshot.Unconnected.FirstOrDefault() : context.Snapshot.Unconnected.FirstOrDefault(b => b == browser);
+        return hidden is null
+            ? null
+            : $"{TabApps.DisplayName(hidden)} is running without the vd extension, so vd cannot see whether the page is open already. Run 'vd setup {hidden}'.";
+    }
+
+    private LaunchCommand? ProgramCommand(LayoutLaunch entry, string folder, Context context)
+    {
+        if (launcher.FindProgram(entry.Run!, folder) is { } path)
+            return new LaunchCommand(path, entry.Args);
+
+        context.Notes.Add(new LayoutNote("launch",
+            $"'{entry.Run}' is not started: it is no file, and neither on PATH nor in App Paths. Use its full path.", entry.Line));
+        return null;
+    }
+
+    private LaunchCommand? PageCommand(LayoutLaunch entry, Context context)
+    {
+        // In a new window of a known browser, the page opens on this desktop, where vd finds it and moves it along.
+        var browser = entry.Browser ?? launcher.DefaultBrowser();
+        if (browser is not null && launcher.FindBrowser(browser) is { } executable)
+            return new LaunchCommand(executable, [LaunchCommand.NewWindowFlag(browser), entry.Url!], browser);
+
+        if (entry.Browser is not null)
+        {
+            context.Notes.Add(new LayoutNote("launch", $"'{entry.Url}' is not opened: {TabApps.DisplayName(entry.Browser)} is not installed.", entry.Line));
+            return null;
+        }
+
+        return new LaunchCommand(entry.Url!, [], browser, ShellOpen: true);
+    }
+
     private static PlannedDesktop ResolveOthers(LayoutFile file, string name, List<PlannedDesktop> planned, IReadOnlyList<DesktopInfo> desktops)
     {
         if (planned.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } listed)
@@ -290,7 +387,7 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         var pinned = new HashSet<nint>();
         foreach (var desktop in planned)
         {
-            foreach (var rule in desktop.Entry!.Windows)
+            foreach (var rule in desktop.Entry!.AllWindowRules)
             {
                 IReadOnlyList<WindowInfo> matches;
                 try
@@ -299,7 +396,8 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
                 }
                 catch (CliException ex) when (ex.Kind == "not_found")
                 {
-                    context.Notes.Add(new LayoutNote("unmatched", $"'{rule.Match}' matches no window.", rule.Line));
+                    if (!rule.FromLaunch)
+                        context.Notes.Add(new LayoutNote("unmatched", $"'{rule.Match}' matches no window.", rule.Line));
                     continue;
                 }
 
@@ -332,7 +430,7 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
         var claims = new Dictionary<TabInfo, TabClaim>();
         foreach (var desktop in planned)
         {
-            foreach (var rule in desktop.Entry!.Tabs)
+            foreach (var rule in desktop.Entry!.AllTabRules)
             {
                 if (TabSelector.HiddenTerminalTab(rule.Match, context.Snapshot) is { } hidden)
                 {
@@ -350,7 +448,8 @@ public sealed partial class LayoutPlanner(IVirtualDesktopShell shell, TabCatalog
                 }
                 catch (CliException ex) when (ex.Kind == "not_found")
                 {
-                    context.Notes.Add(new LayoutNote("unmatched", $"'{rule.Match}' matches no tab.", rule.Line));
+                    if (!rule.FromLaunch)
+                        context.Notes.Add(new LayoutNote("unmatched", $"'{rule.Match}' matches no tab.", rule.Line));
                     continue;
                 }
                 catch (CliException ex)

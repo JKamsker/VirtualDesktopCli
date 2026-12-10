@@ -44,6 +44,10 @@ public sealed record MoveTabsChange(TabMoveStep Step, PlannedDesktop Desktop, bo
 /// <param name="Reason">The rule that placed it, for the plan output.</param>
 public sealed record MoveWindowChange(WindowInfo Window, PlannedDesktop Desktop, string Reason) : LayoutChange("window.move");
 
+/// <summary>Starts a program or opens a page that is missing, waits for its window or tab and moves it to the desktop.</summary>
+/// <param name="Command">Exactly what is started; plan and apply print it.</param>
+public sealed record LaunchChange(LayoutLaunch Launch, PlannedDesktop Desktop, LaunchCommand Command) : LayoutChange("app.launch");
+
 /// <summary>Something the plan does not change but the user should know: an unmatched rule, a skipped window or tab.</summary>
 public sealed record LayoutNote(string Kind, string Message, int? Line = null);
 
@@ -73,6 +77,7 @@ public sealed record LayoutPlan(
                 RenameTerminalChange t => $"title|{t.Tab.Id}|{t.Tab.Title}|{t.Title}",
                 MoveTabsChange t => $"tabs|{t.Step.Kind}|{string.Join(",", t.Step.Tabs.Select(tab => tab.Id))}|{t.Step.Window?.HandleHex}|{Target(t.Desktop)}|{t.OwnWindow}",
                 MoveWindowChange w => $"window|{w.Window.HandleHex}|{Target(w.Desktop)}",
+                LaunchChange l => $"launch|{l.Command.Display}|{l.Launch.Match}|{Target(l.Desktop)}",
                 _ => change.Kind,
             }).Order(StringComparer.Ordinal);
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines)));

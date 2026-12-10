@@ -11,6 +11,10 @@ public sealed class LayoutApplySettings : MutatingSettings
     [Description("Layout file (.vd.yaml, .yaml, or .json)")]
     public string File { get; set; } = string.Empty;
 
+    [CommandOption("--no-launch")]
+    [Description("Do not start the programs and pages of 'launch:' entries; they are listed as notes")]
+    public bool NoLaunch { get; set; }
+
     [CommandOption("-y|--yes")]
     [Description("Apply without asking for confirmation")]
     public bool Yes { get; set; }
@@ -43,7 +47,7 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
         // Held from planning to the last change, so a second apply or a rollback cannot plan against half of this one.
         using var held = settings.DryRun ? null : layoutLock.Acquire("vd layout apply");
 
-        var plan = planner.Plan(LayoutParser.Load(settings.File));
+        var plan = planner.Plan(LayoutParser.Load(settings.File), launch: !settings.NoLaunch);
         var changes = LayoutFormat.Views(plan);
         var notes = plan.Notes.Select(NoteView.From).ToList();
         var file = Markup.Escape(Path.GetFileName(settings.File));
@@ -71,7 +75,18 @@ public sealed class LayoutApplyCommand(LayoutPlanner planner, LayoutExecutor exe
         var showPlan = !settings.Yes && !runtime.IsJson && !runtime.Quiet;
         if (showPlan)
             LayoutFormat.WritePlan(runtime.Out, settings.File, changes, notes, plan.InPlace, plan.Id);
-        guard.Authorize(settings.Yes, changes.Count == 1 ? "Apply 1 change?" : $"Apply {changes.Count} changes?");
+        var launches = plan.Changes.OfType<LaunchChange>().ToList();
+        var starts = launches.Count switch
+        {
+            0 => string.Empty,
+            1 => " 1 of them starts a program.",
+            var n => $" {n} of them start programs.",
+        };
+        guard.Authorize(settings.Yes, (changes.Count == 1 ? "Apply 1 change?" : $"Apply {changes.Count} changes?") + starts);
+
+        // A layout file can run programs: whoever did not see the plan (--yes, JSON) still gets the exact commands.
+        if (launches.Count > 0 && !showPlan)
+            runtime.Warn($"{Path.GetFileName(settings.File)} starts {string.Join("; ", launches.Select(l => l.Command.Display))}");
 
         var outcome = executor.Apply(plan);
         var failed = outcome.Failed.Select(f => new FailedChangeView(f.Change, f.Error.Message)).ToList();

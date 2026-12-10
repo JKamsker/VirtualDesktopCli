@@ -89,8 +89,30 @@ public sealed class LayoutUndo(IVirtualDesktopShell shell, TabCatalog catalog, I
         "desktop.move" => [UndoPosition(step, state)],
         "desktop.rename" => [UndoName(step, state)],
         "desktop.create" => [UndoCreate(step, state)],
+        "app.launch" => UndoLaunch(step, state),
         _ => [(step.Text, Skipped, $"vd does not know how to undo '{step.Kind}'.")],
     };
+
+    /// <summary>
+    /// A launched program's window (or page) goes back where it appeared, like any moved window, so a desktop the
+    /// layout created can empty out. The program itself keeps running: rollback never closes anything.
+    /// </summary>
+    private IEnumerable<(string Text, string Outcome, string? Reason)> UndoLaunch(LayoutJournalStep step, State state)
+    {
+        if (step.Mode is nameof(TabMoveKind.NewWindow) or nameof(TabMoveKind.ExistingWindow))
+        {
+            foreach (var result in UndoTabs(step, state))
+                yield return result;
+        }
+        else if (step.Window is not null && step.FromDesktopId is not null)
+        {
+            yield return UndoWindow(step, state);
+        }
+
+        yield return step.Launched == true
+            ? ($"leave {step.Command} running", InPlace, "vd never closes programs a layout started.")
+            : (step.Text, InPlace, "Nothing was started.");
+    }
 
     private (string, string, string?) UndoWindow(LayoutJournalStep step, State state)
     {

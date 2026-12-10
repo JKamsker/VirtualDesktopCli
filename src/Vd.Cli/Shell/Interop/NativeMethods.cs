@@ -1,0 +1,67 @@
+using System.Runtime.InteropServices;
+
+namespace Vd.Cli.Shell.Interop;
+
+internal static partial class NativeMethods
+{
+    public const int SW_MINIMIZE = 6;
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetForegroundWindow(IntPtr hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsWindow(IntPtr hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ShowWindow(IntPtr hwnd, int command);
+
+    [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(IntPtr hwnd, out int processId);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool AttachThreadInput(uint attach, uint attachTo, [MarshalAs(UnmanagedType.Bool)] bool doAttach);
+
+    [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial IntPtr FindWindow(string? className, string? windowName);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowTextLengthW")]
+    public static partial int GetWindowTextLength(IntPtr hwnd);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW")]
+    public static unsafe partial int GetWindowText(IntPtr hwnd, char* buffer, int maxCount);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")]
+    public static unsafe partial int GetClassName(IntPtr hwnd, char* buffer, int maxCount);
+
+    [LibraryImport("kernel32.dll")]
+    public static partial uint GetCurrentThreadId();
+
+    public static unsafe string GetWindowClass(IntPtr hwnd)
+    {
+        const int MaxClassName = 256;
+        var buffer = stackalloc char[MaxClassName];
+        var length = GetClassName(hwnd, buffer, MaxClassName);
+        return new string(buffer, 0, length);
+    }
+
+    public static unsafe string GetWindowTitle(IntPtr hwnd)
+    {
+        var length = GetWindowTextLength(hwnd);
+        if (length <= 0)
+            return string.Empty;
+
+        var buffer = new char[length + 1];
+        fixed (char* p = buffer)
+        {
+            var copied = GetWindowText(hwnd, p, buffer.Length);
+            return new string(p, 0, copied);
+        }
+    }
+}
